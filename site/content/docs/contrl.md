@@ -41,7 +41,7 @@ let segments: Vec<_> = from_bytes(raw).collect::<Result<Vec<_>, _>>()?;
 let validated = validate_envelope(&segments)?;
 
 let wire = Contrl::acknowledgement(&validated)
-    .with_message_reference("ACK1")
+    .with_message_reference("ACK1")?
     .to_edifact_string()?;
 
 // A syntax version 3 subject (`UNOC:3`) is answered with `CONTRL:D:3:UN`.
@@ -110,8 +110,9 @@ UCI   the interchange          → UNB / UNZ
 The levels follow the subject: an interchange with `UNG`/`UNE` is reported
 through `UCF`, one without gets `UCM` directly under `UCI` (§5.3.1).
 
-A fault is reported on the lowest level that can both locate it and, per
-Annex A, carry its code (§5.3.3); the code is not repeated further up.
+A fault is reported on the lowest level that can both locate it and carry its
+code (§5.3.3; which code each level may carry is ISO 9735-10, "use of error
+codes"); the code is not repeated further up.
 "Duplicate detected" (`26`), for instance, is not permitted below the message:
 
 ```rust
@@ -148,8 +149,7 @@ position either way. When the erroneous element is known, S011 follows:
 The `UCM` copies the subject's DE 0062 and S009 in full — DE 0057 included,
 so `UNH+1+UTILMD:D:11A:UN:S2.1` is named `UCM+1+UTILMD:D:11A:UN:S2.1+…`.
 
-`with_interchange_error` drops a code Annex A forbids at the interchange
-level.
+`with_interchange_error` refuses a code the `UCI` may not carry (`E073`).
 
 ### Groups
 
@@ -218,7 +218,7 @@ assert_eq!(derived.identifier(), &ContrlIdentifier::syntax_3());
 let options = ContrlOptions::new()
     .identifier(ContrlIdentifier::syntax_3().with_association("EX1")?);
 let wire = Contrl::acknowledgement_with(&validated, &options)?
-    .with_message_reference("ACK1")
+    .with_message_reference("ACK1")?
     .to_edifact_string()?;
 assert!(wire.starts_with("UNH+ACK1+CONTRL:D:3:UN:EX1'"));
 
@@ -284,7 +284,7 @@ let report = ValidationContext::builder()
     .validate(&segments);
 
 let wire = Contrl::from_report_with(&validated, &segments, &report, &bdew)?
-    .with_message_reference("ACK1")
+    .with_message_reference("ACK1")?
     .to_edifact_string()?;
 assert_eq!(
     wire,
@@ -312,7 +312,7 @@ action codes and passes `validate_envelope`.
 
 ## Error-code mapping
 
-Every `EdifactError` maps to the narrowest Annex A code that is true of it
+Every `EdifactError` maps to the narrowest DE 0085 code that is true of it
 (§5.3.3).
 
 | Finding | `CONTRL` code |
@@ -329,7 +329,7 @@ Every `EdifactError` maps to the narrowest Annex A code that is true of it
 | `CharacterNotInRepertoire`, `InvalidText` | `21` invalid character(s) |
 | `InvalidUna`, `InvalidDelimiter` | `22` invalid service character(s) |
 | `EmptyInterchange`, `EmptyGroup` | `32` lower level empty (`EmptyGroup` on the group's `UCF`) |
-| `EmptyMessage` | `13` missing, on the message's `UCM` (Annex A permits `32` only on `UCI`/`UCF`) |
+| `EmptyMessage` | `13` missing, on the message's `UCM` (ISO 9735-10 permits `32` only on `UCI`/`UCF`) |
 | `PackageNotSupported`, `InteractiveSegmentNotSupported`, `SecuritySegmentNotSupported` | `47` envelope functionality not supported |
 | `DataAfterInterchangeTrailer` | `33` invalid occurrence outside message, package or group, on `UCI` |
 | anything else | `18` unspecified error |
@@ -338,14 +338,22 @@ Where the location changes the code, the location wins: an invalid
 segment tag (`E006`) or a stray data token (`E028`) inside a message is `12`
 "invalid value" on data element position 1 — the tag is the invalid value —
 while outside a message it stays `33`; an invalid `UNA` (`E007`) is `20`
-"character invalid as service character" on the `UCI`. A code Annex A forbids
+"character invalid as service character" on the `UCI`. A code ISO 9735-10 forbids
 at the lowest level that locates the fault climbs to the next level that
 permits it (message → group → interchange), so a `CONTRL` never carries a code
 its level may not use.
 
 `SyntaxError::for_issue` maps a `ValidationIssue` by its stable code, so
 findings from any validator map. An issue with no stable code, such as a
-profile-rule finding, becomes `18`.
+profile-rule finding, becomes `18`. `SyntaxError::from_code("38")` turns a
+stored DE 0085 value back into its variant.
+
+`SyntaxError` is the current syntax 4 list plus two codes syntax 3 guides
+still use: `19` invalid decimal notation and `38` missing digit in front of
+the decimal sign, withdrawn from syntax 4 in 2003 because ISO 9735-1:2002 §10
+allows `.5`. Both are `UCD` only. `48` dependency condition violated (§11
+dependency notes) is `UCM`, `UCS` or `UCD`. No checker in this crate emits
+these three; they are for faults your own checks find.
 
 ---
 
@@ -447,7 +455,7 @@ let subject = ContrlSubject::recovered(&recovered)?;
 
 let options = ContrlOptions::new().rejection(RejectionScope::Interchange);
 let wire = Contrl::from_locations(&subject, &recovered.fault_locations(), &options)?
-    .with_message_reference("ACK1")
+    .with_message_reference("ACK1")?
     .to_edifact_string()?;
 
 // The whole interchange is rejected; only the broken message is named, down to
@@ -479,7 +487,7 @@ the messages (and groups) it can name, and whether it was read to the end.
 
 - **Build them by hand** when another checker found the faults:
   `ContrlLocation::{uci, ucf, ucm, ucs, ucd}` plus `with_service_segment`,
-  `with_element` and `with_component`. Each refuses a code Annex A forbids at
+  `with_element` and `with_component`. Each refuses a code ISO 9735-10 forbids at
   its level, a position of 0 or a service segment on the wrong level
   (`E073`). A hand-built subject lists only the messages its locations name;
   a location's message index points into that list.
@@ -518,7 +526,7 @@ let bdew = ContrlOptions::new()
     .rejection(RejectionScope::Interchange);
 
 let wire = Contrl::from_locations(&subject, &faults, &bdew)?
-    .with_message_reference("ACK1")
+    .with_message_reference("ACK1")?
     .to_edifact_string()?;
 assert_eq!(
     wire,
@@ -537,6 +545,11 @@ assert_eq!(count.service_segment(), Some("UNT"));
 `from_locations` refuses a location that names a message or group its subject
 does not list. No locations give the acknowledgement (`7`). A receipt needs
 only the address: `Contrl::receipt(&address)`.
+
+The `CONTRL`'s own `UNH` reference defaults to the subject's control
+reference, or `1` when that is not a valid DE 0062 (a recovered interchange
+may carry a longer one). `with_message_reference` refuses an empty or
+over-14-character value (`E073`).
 
 ---
 

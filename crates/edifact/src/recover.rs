@@ -1031,7 +1031,11 @@ impl From<&crate::FunctionalGroupEnvelope> for GroupIdentity {
 }
 
 /// Refuse an empty `value` or one longer than `max` characters.
-fn check(data_element: &'static str, value: &str, max: usize) -> Result<(), EdifactError> {
+pub(crate) fn check(
+    data_element: &'static str,
+    value: &str,
+    max: usize,
+) -> Result<(), EdifactError> {
     if value.is_empty() {
         return Err(invalid(data_element, value, "must not be empty"));
     }

@@ -52,6 +52,7 @@ fn utilmd(reference: &str) -> MessageIdentity {
 fn wire(contrl: Contrl) -> String {
     contrl
         .with_message_reference("ACK1")
+        .expect("valid DE 0062")
         .to_edifact_string()
         .expect("renders")
 }
@@ -73,7 +74,8 @@ fn hand_built_subject_gives_the_bdew_per_message_report() {
     let subject = ContrlSubject::new(address())
         .with_message(utilmd("2"))
         .expect("ungrouped");
-    let faults = [ContrlLocation::ucd(0, 2, 1, SyntaxError::InvalidValue).expect("Annex A")];
+    let faults =
+        [ContrlLocation::ucd(0, 2, 1, SyntaxError::InvalidValue).expect("permitted level")];
     let contrl = Contrl::from_locations(&subject, &faults, &bdew()).expect("only 4s");
     assert_eq!(
         wire(contrl),
@@ -89,7 +91,8 @@ fn whole_interchange_scope_names_only_the_rejected_message() {
         .with_message(utilmd("1"))
         .and_then(|s| s.with_message(utilmd("2")))
         .expect("ungrouped");
-    let faults = [ContrlLocation::ucs(1, 2, SyntaxError::NotSupportedHere).expect("Annex A")];
+    let faults =
+        [ContrlLocation::ucs(1, 2, SyntaxError::NotSupportedHere).expect("permitted level")];
     let contrl = Contrl::from_locations(&subject, &faults, &bdew()).expect("only 4s");
     assert_eq!(
         wire(contrl),
@@ -131,7 +134,7 @@ fn echoed_values_are_released_and_unt_counts_segments() {
     let subject = ContrlSubject::new(address)
         .with_message(MessageIdentity::new("A'B", "ORDERS", "D", "96A", "UN").expect("valid"))
         .expect("ungrouped");
-    let faults = [ContrlLocation::ucs(0, 2, SyntaxError::InvalidValue).expect("Annex A")];
+    let faults = [ContrlLocation::ucs(0, 2, SyntaxError::InvalidValue).expect("permitted level")];
     let text =
         wire(Contrl::from_locations(&subject, &faults, &ContrlOptions::default()).expect("ok"));
     assert!(text.contains("UCI+IC?:9+O?'BRIEN+R?+1+7'"), "{text}");
@@ -166,7 +169,7 @@ fn a_grouped_subject_reports_through_ucf() {
     let subject = ContrlSubject::new(address())
         .with_group(group, [utilmd("1"), utilmd("2")])
         .expect("grouped");
-    let faults = [ContrlLocation::ucs(1, 2, SyntaxError::InvalidValue).expect("Annex A")];
+    let faults = [ContrlLocation::ucs(1, 2, SyntaxError::InvalidValue).expect("permitted level")];
     let contrl = Contrl::from_locations(&subject, &faults, &ContrlOptions::default()).expect("ok");
     assert_eq!(
         wire(contrl),
@@ -195,7 +198,7 @@ fn a_receipt_needs_only_the_header() {
 #[test]
 fn locations_refuse_what_breaks_their_invariants() {
     let error = invalid_input(ContrlLocation::ucd(0, 2, 1, SyntaxError::UnknownSender));
-    assert!(error.to_string().contains("Annex A"), "{error}");
+    assert!(error.to_string().contains("ISO 9735-10"), "{error}");
     invalid_input(ContrlLocation::ucs(0, 0, SyntaxError::InvalidValue));
     invalid_input(ContrlLocation::ucd(0, 2, 0, SyntaxError::InvalidValue));
     invalid_input(ContrlLocation::uci(SyntaxError::TooManyGroupRepetitions));
@@ -278,13 +281,13 @@ fn from_locations_refuses_a_message_the_subject_does_not_list() {
         .with_message(utilmd("1"))
         .and_then(|s| s.with_message(utilmd("2")))
         .expect("ungrouped");
-    let beyond = ContrlLocation::ucs(3, 2, SyntaxError::InvalidValue).expect("Annex A");
+    let beyond = ContrlLocation::ucs(3, 2, SyntaxError::InvalidValue).expect("permitted level");
     invalid_input(Contrl::from_locations(
         &subject,
         &[beyond],
         &ContrlOptions::default(),
     ));
-    let group = ContrlLocation::ucf(0, SyntaxError::InvalidValue).expect("Annex A");
+    let group = ContrlLocation::ucf(0, SyntaxError::InvalidValue).expect("permitted level");
     invalid_input(Contrl::from_locations(
         &subject,
         &[group],
@@ -319,7 +322,7 @@ fn assembly_is_linear_in_messages_and_locations() {
                 .expect("ungrouped");
         }
         let faults: Vec<_> = (0..n)
-            .map(|m| ContrlLocation::ucs(m, 2, SyntaxError::InvalidValue).expect("Annex A"))
+            .map(|m| ContrlLocation::ucs(m, 2, SyntaxError::InvalidValue).expect("permitted level"))
             .collect();
         let start = std::time::Instant::now();
         let contrl =
@@ -338,6 +341,93 @@ fn assembly_is_linear_in_messages_and_locations() {
 }
 
 // ── US1 and serde: stored, then rendered after a restart ─────────────────────
+
+// ── 0.22: syntax 3 codes, dependency notes, the reply's own reference ────────
+
+fn bdew_report(fault: ContrlLocation) -> String {
+    let subject = ContrlSubject::new(address())
+        .with_message(utilmd("2"))
+        .expect("ungrouped");
+    wire(Contrl::from_locations(&subject, &[fault], &bdew()).expect("only 4s"))
+}
+
+#[test]
+fn decimal_and_dependency_codes_render_on_the_data_element() {
+    for (error, code) in [
+        (SyntaxError::InvalidDecimalNotation, "19"),
+        (SyntaxError::MissingDigitBeforeDecimalMark, "38"),
+        (SyntaxError::DependencyConditionViolated, "48"),
+    ] {
+        let fault = ContrlLocation::ucd(0, 2, 1, error).expect("UCD code");
+        assert!(
+            bdew_report(fault).contains(&format!("'UCS+2'UCD+{code}+1'")),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn decimal_codes_belong_to_a_data_element_only() {
+    for error in [
+        SyntaxError::InvalidDecimalNotation,
+        SyntaxError::MissingDigitBeforeDecimalMark,
+    ] {
+        invalid_input(ContrlLocation::ucs(0, 2, error));
+        invalid_input(ContrlLocation::ucm(0, error));
+        invalid_input(ContrlLocation::ucf(0, error));
+        invalid_input(ContrlLocation::uci(error));
+    }
+    let segment = ContrlLocation::ucs(0, 2, SyntaxError::DependencyConditionViolated)
+        .expect("dependency note between data elements");
+    assert!(bdew_report(segment).contains("'UCS+2+48'"));
+    ContrlLocation::ucm(0, SyntaxError::DependencyConditionViolated)
+        .expect("dependency note between segments");
+    invalid_input(ContrlLocation::uci(
+        SyntaxError::DependencyConditionViolated,
+    ));
+    invalid_input(ContrlLocation::ucf(
+        0,
+        SyntaxError::DependencyConditionViolated,
+    ));
+}
+
+#[test]
+fn the_reply_reference_is_an_14() {
+    let ack = || Contrl::receipt(&address());
+    for bad in ["", "ABCDEFGHIJKLMNO"] {
+        let error = invalid_input(ack().with_message_reference(bad));
+        assert!(error.to_string().contains("0062"), "{error}");
+    }
+    let wire = ack()
+        .with_message_reference("ABCDEFGHIJKLMN")
+        .expect("14 characters")
+        .to_edifact_string()
+        .expect("renders");
+    assert!(wire.starts_with("UNH+ABCDEFGHIJKLMN+"), "{wire}");
+    assert!(wire.ends_with("UNT+3+ABCDEFGHIJKLMN'"), "{wire}");
+}
+
+#[test]
+fn an_overlong_control_reference_is_echoed_but_not_reused() {
+    use edifact::{RecoveredInterchange, RecoveryConfig};
+    let long = "ABCDEFGHIJKLMNOPQRST";
+    let raw = format!(
+        "UNB+UNOC:3+4012345000023:500+9900357000004:500+261001:0700+{long}'{GOOD_1}UNZ+1+{long}'"
+    );
+    let recovered = RecoveredInterchange::scan(raw.as_bytes(), &RecoveryConfig::default());
+    let subject = ContrlSubject::recovered(&recovered).expect("addressed");
+    let contrl = Contrl::from_locations(
+        &subject,
+        &recovered.fault_locations(),
+        &ContrlOptions::default(),
+    )
+    .expect("builds");
+    assert_eq!(contrl.message_reference(), "1");
+    let wire = contrl.to_edifact_string().expect("renders");
+    assert!(wire.starts_with("UNH+1+CONTRL:"), "{wire}");
+    assert!(wire.contains(&format!("UCI+{long}+")), "{wire}");
+    assert!(wire.ends_with("+1'"), "{wire}");
+}
 
 #[cfg(feature = "serde")]
 mod stored {
@@ -398,6 +488,27 @@ mod stored {
                 "UNH+ACK1+CONTRL:D:3:UN:2.0b'{UCI}+4'UCM+2+UTILMD:D:11A:UN:S2.1+4'UCS+2'UCD+12+1'UNT+6+ACK1'"
             )
         );
+    }
+
+    #[test]
+    fn decimal_and_dependency_codes_survive_storage() {
+        for error in [
+            SyntaxError::InvalidDecimalNotation,
+            SyntaxError::MissingDigitBeforeDecimalMark,
+            SyntaxError::DependencyConditionViolated,
+        ] {
+            let fault = ContrlLocation::ucd(0, 2, 1, error).expect("UCD code");
+            let json = serde_json::to_string(&fault).expect("serialises");
+            let back: ContrlLocation = serde_json::from_str(&json).expect("decodes");
+            assert_eq!(back, fault);
+            assert_eq!(bdew_report(back), bdew_report(fault));
+        }
+        // A tampered level: 38 on a segment.
+        let json = r#"{"level":"Segment","group":null,"message":0,"segment_position":2,
+            "service_segment":null,"element_position":null,"component_position":null,
+            "error":"MissingDigitBeforeDecimalMark","exact":true}"#;
+        let error = serde_json::from_str::<ContrlLocation>(json).expect_err("refused");
+        assert!(error.to_string().contains("ISO 9735-10"), "{error}");
     }
 
     #[test]

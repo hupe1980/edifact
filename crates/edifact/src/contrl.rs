@@ -66,7 +66,7 @@
 //! let segments: Vec<_> = from_bytes(raw).collect::<Result<Vec<_>, _>>()?;
 //! let validated = validate_envelope(&segments)?;
 //!
-//! let contrl = Contrl::acknowledgement(&validated).with_message_reference("ACK1");
+//! let contrl = Contrl::acknowledgement(&validated).with_message_reference("ACK1")?;
 //! let wire = contrl.to_edifact_string()?;
 //!
 //! // A syntax 3 subject is answered with `CONTRL:D:3:UN`; syntax 4 with `4:1:UN`.
@@ -126,7 +126,7 @@ impl std::fmt::Display for Action {
 
 /// One of the five `CONTRL` reporting levels.
 ///
-/// Which level may carry which error code is fixed by ISO 9735-4 Annex A; see
+/// Which level may carry which error code is fixed by ISO 9735-10; see
 /// [`SyntaxError::permitted_at`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -162,11 +162,12 @@ impl ReportingLevel {
 
 /// `CONTRL` syntax error code — DE 0085, the nature of one fault.
 ///
-/// The variants are exactly the code set of ISO 9735-4 Annex A, and
-/// [`permitted_at`][Self::permitted_at] reproduces that annex's table of which
-/// code may be used at which reporting level. Emitting a code at a level the
-/// annex forbids produces a `CONTRL` the partner's translator will reject, so
-/// [`Contrl`] checks it rather than trusting the caller.
+/// The current syntax 4 code list (ISO 9735-10, release 3), plus `19` and `38`,
+/// which syntax 3 guides such as BDEW still use. [`permitted_at`][Self::permitted_at]
+/// says which code may be used at which reporting level (ISO 9735-10, use of
+/// error codes). A code at a level the table forbids makes a `CONTRL` the
+/// partner's translator rejects, so [`Contrl`] checks it rather than trusting
+/// the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -189,6 +190,9 @@ pub enum SyntaxError {
     NoAgreement,
     /// `18` — unspecified error.
     Unspecified,
+    /// `19` — invalid decimal notation. Withdrawn from the syntax 4 code list
+    /// in 2003; for syntax 3 guides.
+    InvalidDecimalNotation,
     /// `20` — character invalid as service character.
     InvalidAsServiceCharacter,
     /// `21` — invalid character(s).
@@ -219,6 +223,10 @@ pub enum SyntaxError {
     TooManyGroupRepetitions,
     /// `37` — invalid type of character(s).
     InvalidCharacterType,
+    /// `38` — missing digit in front of decimal sign. Withdrawn from the
+    /// syntax 4 code list in 2003, since ISO 9735-1:2002 §10 allows `.5`; for
+    /// syntax 3 guides.
+    MissingDigitBeforeDecimalMark,
     /// `39` — data element too long.
     DataElementTooLong,
     /// `40` — data element too short.
@@ -229,6 +237,8 @@ pub enum SyntaxError {
     CharacterSetNotSupported,
     /// `47` — envelope functionality not supported.
     EnvelopeFunctionalityNotSupported,
+    /// `48` — dependency condition violated (ISO 9735-1 §11 dependency notes).
+    DependencyConditionViolated,
 }
 
 impl SyntaxError {
@@ -245,6 +255,7 @@ impl SyntaxError {
             Self::TooManyConstituents => "16",
             Self::NoAgreement => "17",
             Self::Unspecified => "18",
+            Self::InvalidDecimalNotation => "19",
             Self::InvalidAsServiceCharacter => "20",
             Self::InvalidCharacters => "21",
             Self::InvalidServiceCharacters => "22",
@@ -260,15 +271,70 @@ impl SyntaxError {
             Self::TooManyRepetitions => "35",
             Self::TooManyGroupRepetitions => "36",
             Self::InvalidCharacterType => "37",
+            Self::MissingDigitBeforeDecimalMark => "38",
             Self::DataElementTooLong => "39",
             Self::DataElementTooShort => "40",
             Self::TrailingSeparator => "45",
             Self::CharacterSetNotSupported => "46",
             Self::EnvelopeFunctionalityNotSupported => "47",
+            Self::DependencyConditionViolated => "48",
         }
     }
 
-    /// The Annex A code name.
+    /// The variant whose [`code`](Self::code) is `code`, or `None`.
+    ///
+    /// Codes are exact: `"012"` and `" 12"` are `None`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use edifact::contrl::SyntaxError;
+    ///
+    /// assert_eq!(SyntaxError::from_code("38"), Some(SyntaxError::MissingDigitBeforeDecimalMark));
+    /// assert_eq!(SyntaxError::from_code("99"), None);
+    /// ```
+    #[must_use]
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|error| error.code() == code)
+    }
+
+    /// Every variant, in code order.
+    const ALL: [Self; 32] = [
+        Self::SyntaxVersionNotSupported,
+        Self::NotActualRecipient,
+        Self::InvalidValue,
+        Self::Missing,
+        Self::ValueNotSupportedHere,
+        Self::NotSupportedHere,
+        Self::TooManyConstituents,
+        Self::NoAgreement,
+        Self::Unspecified,
+        Self::InvalidDecimalNotation,
+        Self::InvalidAsServiceCharacter,
+        Self::InvalidCharacters,
+        Self::InvalidServiceCharacters,
+        Self::UnknownSender,
+        Self::TooOld,
+        Self::TestIndicatorNotSupported,
+        Self::DuplicateDetected,
+        Self::ReferencesDoNotMatch,
+        Self::ControlCountMismatch,
+        Self::GroupsAndMessagesMixed,
+        Self::LowerLevelEmpty,
+        Self::InvalidOccurrenceOutsideMessage,
+        Self::TooManyRepetitions,
+        Self::TooManyGroupRepetitions,
+        Self::InvalidCharacterType,
+        Self::MissingDigitBeforeDecimalMark,
+        Self::DataElementTooLong,
+        Self::DataElementTooShort,
+        Self::TrailingSeparator,
+        Self::CharacterSetNotSupported,
+        Self::EnvelopeFunctionalityNotSupported,
+        Self::DependencyConditionViolated,
+    ];
+
+    /// The code name from the DE 0085 code list.
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
@@ -281,6 +347,7 @@ impl SyntaxError {
             Self::TooManyConstituents => "too many constituents",
             Self::NoAgreement => "no agreement",
             Self::Unspecified => "unspecified error",
+            Self::InvalidDecimalNotation => "invalid decimal notation",
             Self::InvalidAsServiceCharacter => "character invalid as service character",
             Self::InvalidCharacters => "invalid character(s)",
             Self::InvalidServiceCharacters => "invalid service character(s)",
@@ -300,15 +367,17 @@ impl SyntaxError {
             Self::TooManyRepetitions => "too many repetitions",
             Self::TooManyGroupRepetitions => "too many segment group repetitions",
             Self::InvalidCharacterType => "invalid type of character(s)",
+            Self::MissingDigitBeforeDecimalMark => "missing digit in front of decimal sign",
             Self::DataElementTooLong => "data element too long",
             Self::DataElementTooShort => "data element too short",
             Self::TrailingSeparator => "trailing separator",
             Self::CharacterSetNotSupported => "character set not supported",
             Self::EnvelopeFunctionalityNotSupported => "envelope functionality not supported",
+            Self::DependencyConditionViolated => "dependency condition violated",
         }
     }
 
-    /// Whether ISO 9735-4 Annex A allows this code at `level`.
+    /// Whether ISO 9735-10 (use of error codes) allows this code at `level`.
     ///
     /// # Example
     ///
@@ -372,6 +441,15 @@ impl SyntaxError {
                 L::Interchange | L::Group | L::Message | L::Segment
             ),
             Self::EnvelopeFunctionalityNotSupported => matches!(l_of(level), L::Group | L::Message),
+            // One numeric value.
+            Self::InvalidDecimalNotation | Self::MissingDigitBeforeDecimalMark => {
+                matches!(l_of(level), L::DataElement)
+            }
+            // ISO 9735-1 §11.2–11.4: dependency notes relate segments and
+            // groups, data elements, and components.
+            Self::DependencyConditionViolated => {
+                matches!(l_of(level), L::Message | L::Segment | L::DataElement)
+            }
         }
     }
 
@@ -379,7 +457,7 @@ impl SyntaxError {
     ///
     /// ISO 9735-4 §5.3.3 asks for the most precise code available and warns
     /// against reaching for a general one when a specific one fits, so this maps
-    /// each variant to the narrowest Annex A code that is true of it, falling
+    /// each variant to the narrowest DE 0085 code that is true of it, falling
     /// back to `18` (unspecified) only where the annex genuinely offers nothing
     /// better.
     ///
@@ -1010,7 +1088,7 @@ impl LevelError {
 /// let fault = ContrlLocation::ucd(0, 2, 1, SyntaxError::InvalidValue)?;
 ///
 /// let wire = Contrl::from_locations(&subject, &[fault], &ContrlOptions::default())?
-///     .with_message_reference("ACK1")
+///     .with_message_reference("ACK1")?
 ///     .to_edifact_string()?;
 /// assert_eq!(
 ///     wire,
@@ -1281,8 +1359,8 @@ impl TryFrom<ContrlSubjectData> for ContrlSubject {
 /// with [`segments`][Self::segments] or [`to_edifact_string`][Self::to_edifact_string].
 ///
 /// The message reference defaults to the subject interchange's control reference,
-/// which keeps a `CONTRL` traceable to what it answers without the caller having
-/// to invent one; override it with
+/// which keeps a `CONTRL` traceable to what it answers, or to `1` when that is
+/// not a valid DE 0062 (`an..14`); override it with
 /// [`with_message_reference`][Self::with_message_reference].
 #[derive(Debug, Clone)]
 pub struct Contrl {
@@ -1420,8 +1498,8 @@ impl Contrl {
     /// [`RecoveredInterchange::locate`][crate::RecoveredInterchange::locate]
     /// uses, so a fault reported from a validation run and the same fault read
     /// from a broken interchange land on the same level — see
-    /// [`ContrlLocation`] for the counting rules and the Annex A overrides. A
-    /// code is never written at a level Annex A forbids for it. A fault in a
+    /// [`ContrlLocation`] for the counting rules and the ISO 9735-10 overrides. A
+    /// code is never written at a level ISO 9735-10 forbids for it. A fault in a
     /// service segment names it on its level — `UCM+…+4+29+UNT` — followed by
     /// S011 when the element is known.
     ///
@@ -1496,7 +1574,7 @@ impl Contrl {
     /// let subject = ContrlSubject::recovered(&recovered)?;
     ///
     /// let wire = Contrl::from_locations(&subject, &recovered.fault_locations(), &ContrlOptions::default())?
-    ///     .with_message_reference("ACK1")
+    ///     .with_message_reference("ACK1")?
     ///     .to_edifact_string()?;
     /// assert_eq!(
     ///     wire,
@@ -1800,11 +1878,18 @@ impl Contrl {
 
     /// Set the `UNH` message reference (DE 0062) of the `CONTRL` itself.
     ///
-    /// Defaults to the subject interchange's control reference.
-    #[must_use]
-    pub fn with_message_reference(mut self, reference: impl Into<String>) -> Self {
-        self.message_ref = Some(reference.into());
-        self
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] naming `0062` when `reference` is
+    /// empty or longer than 14 characters (`an..14`).
+    pub fn with_message_reference(
+        mut self,
+        reference: impl Into<String>,
+    ) -> Result<Self, EdifactError> {
+        let reference = reference.into();
+        crate::recover::check("0062", &reference, 14)?;
+        self.message_ref = Some(reference);
+        Ok(self)
     }
 
     /// Set the `UNH` S009 of the `CONTRL` itself, replacing the one derived
@@ -1823,15 +1908,20 @@ impl Contrl {
 
     /// Record an interchange-level error on the `UCI`.
     ///
-    /// Ignored when `error` is not permitted at the interchange level by
-    /// ISO 9735-4 Annex A — a `CONTRL` carrying a code its level may not use is
-    /// one the partner's translator rejects, which helps nobody.
-    #[must_use]
-    pub fn with_interchange_error(mut self, error: SyntaxError) -> Self {
-        if error.permitted_at(ReportingLevel::Interchange) {
-            self.interchange_error = Some(LevelError::code(error));
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] when ISO 9735-10 (use of error
+    /// codes) does not permit `error` on the `UCI`.
+    pub fn with_interchange_error(mut self, error: SyntaxError) -> Result<Self, EdifactError> {
+        if !error.permitted_at(ReportingLevel::Interchange) {
+            return Err(EdifactError::InvalidContrlInput {
+                data_element: "0085",
+                value: error.code().to_owned(),
+                reason: "ISO 9735-10 does not permit this code at this level",
+            });
         }
-        self
+        self.interchange_error = Some(LevelError::code(error));
+        Ok(self)
     }
 
     /// The verdict this message carries at the interchange level.
@@ -1843,9 +1933,15 @@ impl Contrl {
     /// The `UNH` message reference this `CONTRL` will carry.
     #[must_use]
     pub fn message_reference(&self) -> &str {
-        self.message_ref
-            .as_deref()
-            .unwrap_or(self.address.control_ref())
+        if let Some(reference) = &self.message_ref {
+            return reference;
+        }
+        let control_ref = self.address.control_ref();
+        if crate::recover::check("0062", control_ref, 14).is_ok() {
+            control_ref
+        } else {
+            "1"
+        }
     }
 
     /// Render the message as segments, `UNH` through `UNT`.
@@ -2255,7 +2351,7 @@ mod tests {
 
     #[test]
     fn annex_a_permits_a_code_only_where_the_table_says() {
-        // Spot-checks straight out of the Annex A grid.
+        // Spot-checks straight out of the ISO 9735-10 grid.
         assert!(SyntaxError::NotActualRecipient.permitted_at(ReportingLevel::Interchange));
         assert!(!SyntaxError::NotActualRecipient.permitted_at(ReportingLevel::Group));
         assert!(SyntaxError::TooManyGroupRepetitions.permitted_at(ReportingLevel::Segment));
@@ -2283,7 +2379,7 @@ mod tests {
     fn every_code_is_permitted_somewhere() {
         // A code no level may carry would be unreachable, which would mean the
         // table above is wrong rather than merely strict.
-        for error in ALL_ERRORS {
+        for error in SyntaxError::ALL {
             assert!(
                 [
                     ReportingLevel::Interchange,
@@ -2300,45 +2396,107 @@ mod tests {
     }
 
     #[test]
+    fn all_lists_every_variant_once_in_code_order() {
+        // Exhaustive: a new variant fails to compile here until it has a slot,
+        // and the slot must hold that variant in `ALL`.
+        const fn slot(error: SyntaxError) -> usize {
+            use SyntaxError as S;
+            match error {
+                S::SyntaxVersionNotSupported => 0,
+                S::NotActualRecipient => 1,
+                S::InvalidValue => 2,
+                S::Missing => 3,
+                S::ValueNotSupportedHere => 4,
+                S::NotSupportedHere => 5,
+                S::TooManyConstituents => 6,
+                S::NoAgreement => 7,
+                S::Unspecified => 8,
+                S::InvalidDecimalNotation => 9,
+                S::InvalidAsServiceCharacter => 10,
+                S::InvalidCharacters => 11,
+                S::InvalidServiceCharacters => 12,
+                S::UnknownSender => 13,
+                S::TooOld => 14,
+                S::TestIndicatorNotSupported => 15,
+                S::DuplicateDetected => 16,
+                S::ReferencesDoNotMatch => 17,
+                S::ControlCountMismatch => 18,
+                S::GroupsAndMessagesMixed => 19,
+                S::LowerLevelEmpty => 20,
+                S::InvalidOccurrenceOutsideMessage => 21,
+                S::TooManyRepetitions => 22,
+                S::TooManyGroupRepetitions => 23,
+                S::InvalidCharacterType => 24,
+                S::MissingDigitBeforeDecimalMark => 25,
+                S::DataElementTooLong => 26,
+                S::DataElementTooShort => 27,
+                S::TrailingSeparator => 28,
+                S::CharacterSetNotSupported => 29,
+                S::EnvelopeFunctionalityNotSupported => 30,
+                S::DependencyConditionViolated => 31,
+            }
+        }
+        for (index, error) in SyntaxError::ALL.iter().enumerate() {
+            assert_eq!(slot(*error), index, "{error:?}");
+        }
+        let numbers: Vec<u8> = SyntaxError::ALL
+            .iter()
+            .map(|e| e.code().parse().expect("numeric code"))
+            .collect();
+        assert!(numbers.windows(2).all(|w| w[0] < w[1]), "code order");
+    }
+
+    #[test]
+    fn from_code_inverts_code() {
+        for error in SyntaxError::ALL {
+            assert_eq!(SyntaxError::from_code(error.code()), Some(error));
+        }
+        for code in ["", "99", "012", " 12", "12 ", "1", "49"] {
+            assert_eq!(SyntaxError::from_code(code), None, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn withdrawn_decimal_codes_belong_to_one_value_and_48_to_its_notes() {
+        use ReportingLevel as L;
+        let levels = [
+            L::Interchange,
+            L::Group,
+            L::Message,
+            L::Segment,
+            L::DataElement,
+        ];
+        let permitted = |error: SyntaxError| -> Vec<L> {
+            levels
+                .into_iter()
+                .filter(|l| error.permitted_at(*l))
+                .collect()
+        };
+        assert_eq!(
+            permitted(SyntaxError::InvalidDecimalNotation),
+            [L::DataElement]
+        );
+        assert_eq!(
+            permitted(SyntaxError::MissingDigitBeforeDecimalMark),
+            [L::DataElement]
+        );
+        assert_eq!(
+            permitted(SyntaxError::DependencyConditionViolated),
+            [L::Message, L::Segment, L::DataElement]
+        );
+        assert_eq!(SyntaxError::InvalidDecimalNotation.code(), "19");
+        assert_eq!(SyntaxError::MissingDigitBeforeDecimalMark.code(), "38");
+        assert_eq!(SyntaxError::DependencyConditionViolated.code(), "48");
+    }
+
+    #[test]
     fn codes_are_unique() {
-        let mut codes: Vec<&str> = ALL_ERRORS.iter().map(|e| e.code()).collect();
+        let mut codes: Vec<&str> = SyntaxError::ALL.iter().map(|e| e.code()).collect();
         codes.sort_unstable();
         let before = codes.len();
         codes.dedup();
         assert_eq!(before, codes.len(), "duplicate DE 0085 code");
     }
-
-    const ALL_ERRORS: &[SyntaxError] = &[
-        SyntaxError::SyntaxVersionNotSupported,
-        SyntaxError::NotActualRecipient,
-        SyntaxError::InvalidValue,
-        SyntaxError::Missing,
-        SyntaxError::ValueNotSupportedHere,
-        SyntaxError::NotSupportedHere,
-        SyntaxError::TooManyConstituents,
-        SyntaxError::NoAgreement,
-        SyntaxError::Unspecified,
-        SyntaxError::InvalidAsServiceCharacter,
-        SyntaxError::InvalidCharacters,
-        SyntaxError::InvalidServiceCharacters,
-        SyntaxError::UnknownSender,
-        SyntaxError::TooOld,
-        SyntaxError::TestIndicatorNotSupported,
-        SyntaxError::DuplicateDetected,
-        SyntaxError::ReferencesDoNotMatch,
-        SyntaxError::ControlCountMismatch,
-        SyntaxError::GroupsAndMessagesMixed,
-        SyntaxError::LowerLevelEmpty,
-        SyntaxError::InvalidOccurrenceOutsideMessage,
-        SyntaxError::TooManyRepetitions,
-        SyntaxError::TooManyGroupRepetitions,
-        SyntaxError::InvalidCharacterType,
-        SyntaxError::DataElementTooLong,
-        SyntaxError::DataElementTooShort,
-        SyntaxError::TrailingSeparator,
-        SyntaxError::CharacterSetNotSupported,
-        SyntaxError::EnvelopeFunctionalityNotSupported,
-    ];
 
     #[test]
     fn an_acknowledgement_validates_against_the_shipped_layouts() {
@@ -2348,7 +2506,9 @@ mod tests {
         let owned = parse(raw);
         let validated = crate::validate_envelope(&owned).expect("valid subject");
 
-        let contrl = Contrl::acknowledgement(&validated).with_message_reference("ACK1");
+        let contrl = Contrl::acknowledgement(&validated)
+            .with_message_reference("ACK1")
+            .expect("valid DE 0062");
         let wire = contrl.to_edifact_string().expect("render");
 
         assert_eq!(
@@ -2402,18 +2562,23 @@ mod tests {
     }
 
     #[test]
-    fn a_forbidden_interchange_level_code_is_not_recorded() {
+    fn a_forbidden_interchange_level_code_is_refused() {
         let raw =
             b"UNB+UNOC:3+S+R+260101:0900+IC1'UNH+M1+ORDERS:D:96A:UN'BGM+220'UNT+3+M1'UNZ+1+IC1'";
         let owned = parse(raw);
         let validated = crate::validate_envelope(&owned).expect("valid subject");
 
-        // Annex A: "too many segment group repetitions" is UCS-only.
-        let wire = Contrl::acknowledgement(&validated)
+        // "Too many segment group repetitions" is UCS-only.
+        let err = Contrl::acknowledgement(&validated)
             .with_interchange_error(SyntaxError::TooManyGroupRepetitions)
+            .expect_err("UCS-only code on the UCI");
+        assert_eq!(err.stable_code(), "E073");
+        let wire = Contrl::acknowledgement(&validated)
+            .with_interchange_error(SyntaxError::UnknownSender)
+            .expect("UCI code")
             .to_edifact_string()
             .expect("render");
-        assert!(wire.contains("UCI+IC1+S+R+7'"), "{wire}");
+        assert!(wire.contains("UCI+IC1+S+R+7+23'"), "{wire}");
     }
 
     /// Parse, validate, and build a CONTRL from the result.
@@ -2471,7 +2636,7 @@ mod tests {
         assert_eq!(contrl.action(), Action::Acknowledged);
         let wire = contrl.to_edifact_string().expect("render");
 
-        // The duplicate belongs to the *second* message, and Annex A does not
+        // The duplicate belongs to the *second* message, and ISO 9735-10 does not
         // allow code 26 below the message level — so it is reported on that
         // UCM's DE 0085 rather than pushed into a UCS that could not carry it.
         // The first message needs no UCM at all: the UCI's 7 covers it.
@@ -2557,7 +2722,7 @@ mod tests {
 
     #[test]
     fn an_empty_message_is_reported_as_missing_never_as_lower_level_empty() {
-        // ISO 9735-4 Annex A permits `32` (lower level empty) only on UCI/UCF.
+        // ISO 9735-10 permits `32` (lower level empty) only on UCI/UCF.
         // The body segments are what is missing, so the UCM says `13`.
         let raw = b"UNB+UNOC:3+S+R+260101:0900+IC1'\
                     UNH+M1+ORDERS:D:96A:UN'UNT+2+M1'\

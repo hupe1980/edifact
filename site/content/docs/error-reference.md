@@ -821,7 +821,7 @@ to "contain at least one additional segment".
 **Fields**: `message_ref: String` (`UNH` DE 0062), `span: Span` of the `UNH`.
 
 **CONTRL**: reported on the message's `UCM` as `13` "missing" — the body
-segments are what is missing. ISO 9735-4 Annex A permits `32` "lower level
+segments are what is missing. ISO 9735-10 permits `32` "lower level
 empty" only on `UCI`/`UCF`.
 
 **Fix**: Omit the message entirely if it has no content.
@@ -1338,7 +1338,7 @@ partial bytes for inspection. Close every message with `MessageWriter::finish()`
 ### E073 — `InvalidContrlInput`
 
 ```text
-CONTRL input location "UCD message 0 segment 2 code 23": ISO 9735-4 Annex A does not permit this code at this level
+CONTRL input location "UCD message 0 segment 2 code 23": ISO 9735-10 does not permit this code at this level
 ```
 
 **When**: A `CONTRL` input breaks its rules — when built or when decoded with
@@ -1348,19 +1348,22 @@ CONTRL input location "UCD message 0 segment 2 code 23": ISO 9735-4 Annex A does
   value empty or longer than ISO 9735-2 allows (DE 0004/0010 `an..35`, 0007
   `an..4`, 0020/0048/0062 `an..14`, 0065 `an..6`, 0052/0054/0051 `an..3`,
   0057 `an..6`). Decoding refuses an empty sender, recipient or reference.
-- `ContrlLocation::{uci, ucf, ucm, ucs, ucd}` and `with_*`: a code Annex A
+- `ContrlLocation::{uci, ucf, ucm, ucs, ucd}` and `with_*`: a code ISO 9735-10
   forbids at the level, a position of 0, a component without an element, a
   service segment not reported at the level.
 - `ContrlSubject`: messages both inside and outside groups, or a message
   naming a group the subject does not list.
 - `Contrl::from_locations`: a location naming a message or group its subject
   does not list, or a group its message is not in.
+- `Contrl::with_message_reference`: an empty or over-14-character DE 0062.
+- `Contrl::with_interchange_error`: a code the `UCI` may not carry
+  (`data_element` `0085`).
 
-**Fields**: `data_element: &'static str` (`0020`, …, `location`, `subject`),
+**Fields**: `data_element: &'static str` (`0020`, `0062`, `0085`, …, `location`, `subject`),
 `value: String`, `reason: &'static str`.
 
 **Fix**: Build inputs from the subject's own values and give each fault the
-level Annex A permits for its code. Nothing is rendered.
+level ISO 9735-10 permits for its code. Nothing is rendered.
 
 ---
 

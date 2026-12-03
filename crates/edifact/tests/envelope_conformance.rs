@@ -474,6 +474,7 @@ fn a_contrl_reports_the_group_count_on_the_ucf() {
         .validate(&segments);
     let contrl = Contrl::from_report(&validated, &segments, &report)
         .with_message_reference("ACK1")
+        .expect("valid DE 0062")
         .to_edifact_string()
         .expect("renders");
     assert!(contrl.contains("UCF+G1+S+R+4+29+UNE"), "{contrl}");

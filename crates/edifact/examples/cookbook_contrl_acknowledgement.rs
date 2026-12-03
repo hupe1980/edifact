@@ -44,13 +44,13 @@ fn main() -> Result<(), EdifactError> {
 
     // The receipt, sent immediately — action code 8, nothing checked yet.
     let receipt =
-        Contrl::receipt(&validated.interchange.header.address()).with_message_reference("RCPT1");
+        Contrl::receipt(&validated.interchange.header.address()).with_message_reference("RCPT1")?;
     println!("receipt:         {}", receipt.to_edifact_string()?);
 
     // The acknowledgement, sent after the syntax check — action code 7. Its own
     // UNH says `CONTRL:D:3:UN`, because the subject is syntax version 3; a
     // syntax 4 subject is answered with `CONTRL:4:1:UN`.
-    let ack = Contrl::acknowledgement(&validated).with_message_reference("ACK1");
+    let ack = Contrl::acknowledgement(&validated).with_message_reference("ACK1")?;
     println!("acknowledgement: {}", ack.to_edifact_string()?);
 
     // Ready to send: its own interchange, addressed back the way it came.
@@ -83,7 +83,8 @@ fn main() -> Result<(), EdifactError> {
         );
     }
 
-    let contrl = Contrl::from_report(&validated, &segments, &report).with_message_reference("NAK1");
+    let contrl =
+        Contrl::from_report(&validated, &segments, &report).with_message_reference("NAK1")?;
     println!(
         "verdict:         {:?} (DE 0083 = {})",
         contrl.action(),

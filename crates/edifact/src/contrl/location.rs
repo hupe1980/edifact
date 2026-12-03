@@ -31,7 +31,7 @@ use crate::{EdifactError, ServiceStringAdvice};
 /// # Invariants
 ///
 /// - [`error`](Self::error) is always [permitted](SyntaxError::permitted_at) at
-///   [`level`](Self::level): a code ISO 9735-4 Annex A forbids at the lowest
+///   [`level`](Self::level): a code ISO 9735-10 forbids at the lowest
 ///   locating level climbs (message → group → interchange) until a level
 ///   carries it, and `18` (unspecified) stands in for a code no reachable level
 ///   may carry.
@@ -97,7 +97,7 @@ impl ContrlLocation {
     ///
     /// # Errors
     ///
-    /// [`EdifactError::InvalidContrlInput`] when Annex A forbids `error` on `UCI`.
+    /// [`EdifactError::InvalidContrlInput`] when ISO 9735-10 forbids `error` on `UCI`.
     pub fn uci(error: SyntaxError) -> Result<Self, EdifactError> {
         Self::built(ReportingLevel::Interchange, None, None, None, None, error)
     }
@@ -106,7 +106,7 @@ impl ContrlLocation {
     ///
     /// # Errors
     ///
-    /// [`EdifactError::InvalidContrlInput`] when Annex A forbids `error` on `UCF`.
+    /// [`EdifactError::InvalidContrlInput`] when ISO 9735-10 forbids `error` on `UCF`.
     pub fn ucf(group: usize, error: SyntaxError) -> Result<Self, EdifactError> {
         Self::built(ReportingLevel::Group, Some(group), None, None, None, error)
     }
@@ -118,7 +118,7 @@ impl ContrlLocation {
     ///
     /// # Errors
     ///
-    /// [`EdifactError::InvalidContrlInput`] when Annex A forbids `error` on `UCM`.
+    /// [`EdifactError::InvalidContrlInput`] when ISO 9735-10 forbids `error` on `UCM`.
     pub fn ucm(message: usize, error: SyntaxError) -> Result<Self, EdifactError> {
         Self::built(
             ReportingLevel::Message,
@@ -135,7 +135,7 @@ impl ContrlLocation {
     ///
     /// # Errors
     ///
-    /// [`EdifactError::InvalidContrlInput`] when `position` is 0 or Annex A
+    /// [`EdifactError::InvalidContrlInput`] when `position` is 0 or ISO 9735-10
     /// forbids `error` on `UCS`.
     pub fn ucs(message: usize, position: u32, error: SyntaxError) -> Result<Self, EdifactError> {
         Self::built(
@@ -156,14 +156,14 @@ impl ContrlLocation {
     ///
     /// let at = ContrlLocation::ucd(0, 2, 1, SyntaxError::InvalidValue)?;
     /// assert_eq!(at.level(), ReportingLevel::DataElement);
-    /// // Annex A: "unknown interchange sender" belongs on the UCI only.
+    /// // ISO 9735-10: "unknown interchange sender" belongs on the UCI only.
     /// assert!(ContrlLocation::ucd(0, 2, 1, SyntaxError::UnknownSender).is_err());
     /// # Ok::<(), edifact::EdifactError>(())
     /// ```
     ///
     /// # Errors
     ///
-    /// [`EdifactError::InvalidContrlInput`] when a position is 0 or Annex A
+    /// [`EdifactError::InvalidContrlInput`] when a position is 0 or ISO 9735-10
     /// forbids `error` on `UCD`.
     pub fn ucd(
         message: usize,
@@ -269,7 +269,7 @@ impl ContrlLocation {
         use ReportingLevel as L;
         let level = self.level;
         if !self.error.permitted_at(level) {
-            return Some("ISO 9735-4 Annex A does not permit this code at this level");
+            return Some("ISO 9735-10 does not permit this code at this level");
         }
         if [
             self.segment_position,
@@ -802,7 +802,7 @@ impl<'t> Target<'t> {
 /// [`SyntaxError::for_issue`] gives) and the stable code it came from.
 ///
 /// Implements the level algorithm: a service segment's own level; otherwise the
-/// deepest of `UCD`/`UCS` that Annex A permits for the code; otherwise climbing
+/// deepest of `UCD`/`UCS` that ISO 9735-10 permits for the code; otherwise climbing
 /// `UCM` → `UCF` → `UCI`. The override table is exhaustive:
 ///
 /// | Stable code | Where | DE 0085 |
@@ -831,7 +831,7 @@ fn place_unchecked(target: Target<'_>, code: SyntaxError, stable: Option<&str>) 
         exact,
     };
 
-    // ISO 9735-4 Annex A: "character invalid as service character" is the
+    // ISO 9735-10: "character invalid as service character" is the
     // honest code for a UNA whose service characters cannot be used.
     if stable == Some("E007") {
         return ContrlLocation {
@@ -954,7 +954,7 @@ fn place_unchecked(target: Target<'_>, code: SyntaxError, stable: Option<&str>) 
     interchange(base(), service_segment, element, component, code)
 }
 
-/// A `UCI` location, falling back to `18` (unspecified) for a code Annex A
+/// A `UCI` location, falling back to `18` (unspecified) for a code ISO 9735-10
 /// forbids even there.
 fn interchange(
     base: ContrlLocation,

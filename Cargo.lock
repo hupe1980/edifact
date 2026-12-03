@@ -354,7 +354,7 @@ dependencies = [
 
 [[package]]
 name = "edifact"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "bolero",
  "criterion",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "edifact-derive"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "proc-macro2",
  "quote",

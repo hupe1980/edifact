@@ -646,7 +646,7 @@ fn e048_e049_e050_representation_errors_are_on_the_ucd() {
 
 #[test]
 fn e051_a_trailing_separator_is_45_on_the_ucs() {
-    // Annex A does not permit 45 on UCD, so even a composite's trailing
+    // ISO 9735-10 does not permit 45 on UCD, so even a composite's trailing
     // separator is reported on the segment.
     for element_index in [None, Some(1)] {
         let error = EdifactError::TrailingSeparator {

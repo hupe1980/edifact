@@ -1105,7 +1105,11 @@ pub enum EdifactError {
     /// [`ContrlLocation`][crate::contrl::ContrlLocation] and
     /// [`ContrlSubject`][crate::contrl::ContrlSubject], and by
     /// [`Contrl::from_locations`][crate::contrl::Contrl::from_locations] for a
-    /// location its subject cannot name. Nothing is rendered.
+    /// location its subject cannot name, by
+    /// [`Contrl::with_message_reference`][crate::contrl::Contrl::with_message_reference]
+    /// for a DE 0062 that is not `an..14`, and by
+    /// [`Contrl::with_interchange_error`][crate::contrl::Contrl::with_interchange_error]
+    /// for a code the `UCI` may not carry. Nothing is rendered.
     #[error("CONTRL input {data_element} {value:?}: {reason}")]
     InvalidContrlInput {
         /// What is at fault: a data element (`0020`), or `location`/`subject`.

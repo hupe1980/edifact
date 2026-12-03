@@ -1954,7 +1954,10 @@ fn fuzz_contrl_options_reparse() {
     }
 
     fn check_contrl(contrl: &Contrl, policy: &ActionPolicy, addressed: bool) {
-        let contrl = contrl.clone().with_message_reference("ACK1");
+        let contrl = contrl
+            .clone()
+            .with_message_reference("ACK1")
+            .expect("valid DE 0062");
         let bytes = contrl.to_bytes().expect("K4: a built CONTRL renders");
         let segments: Vec<_> = from_bytes(&bytes)
             .collect::<Result<Vec<_>, _>>()
@@ -2579,6 +2582,7 @@ fn fuzz_stored_contrl_inputs() {
             };
             let bytes = contrl
                 .with_message_reference("ACK1")
+                .expect("valid DE 0062")
                 .to_bytes()
                 .expect("a built CONTRL renders");
             let segments: Vec<_> = from_bytes(&bytes)

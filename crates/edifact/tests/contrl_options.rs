@@ -69,6 +69,7 @@ fn subject(raw: &str) -> (Vec<OwnedSegment>, ValidatedInterchange, ValidationRep
 fn wire(contrl: Contrl) -> String {
     contrl
         .with_message_reference("ACK1")
+        .expect("valid DE 0062")
         .to_edifact_string()
         .expect("render")
 }
@@ -801,6 +802,7 @@ fn reply_identity_values_round_trip_through_escaping() {
     assert_eq!(validated.interchange.header.control_ref, "IC'1");
     let bytes = Contrl::acknowledgement(&validated)
         .with_message_reference("ACK1")
+        .expect("valid DE 0062")
         .to_interchange_bytes("UNOC", "3", "261001", "0800", "R1")
         .expect("renders");
     let text = String::from_utf8(bytes.clone()).unwrap();

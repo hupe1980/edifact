@@ -139,7 +139,7 @@ impl std::fmt::Display for ValidationSeverity {
 /// Every built-in validator sets it; an issue a caller builds without one keeps
 /// [`kind`](ValidationIssue::kind) `None`.
 ///
-/// The families follow the ISO 9735-4 Annex A syntax error codes (DE 0085)
+/// The families follow the ISO 9735-10 syntax error codes (DE 0085)
 /// without being them: CONTRL vocabulary has no "not permitted by the guide"
 /// and no "resource limit", and a kind is meant for every layer, not only for
 /// the ones CONTRL can report.
