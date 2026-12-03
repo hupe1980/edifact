@@ -133,7 +133,7 @@ jobs:
       - name: Run property/fuzz targets
         env:
           BOLERO_RANDOM_ITERATIONS: "50000"
-        run: cargo test -p edifact --release --features dtm --test bolero_harness --locked
+        run: cargo test -p edifact --release --features dtm,serde --test bolero_harness --locked
       # The slice and reader paths must return the same `Result` for every
       # input; random mode needs depth to reach malformed structure.
       - name: Parse-path parity (1M iterations)

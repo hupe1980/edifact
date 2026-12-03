@@ -30,7 +30,7 @@ thiserror = { workspace = true }
 miette    = { workspace = true, optional = true }
 serde     = { workspace = true, optional = true }
 time      = { workspace = true, optional = true }
-edifact-derive = { version = "0.20.0", path = "../edifact-derive", optional = true }
+edifact-derive = { version = "0.21.0", path = "../edifact-derive", optional = true }
 
 [dev-dependencies]
 criterion = { workspace = true }

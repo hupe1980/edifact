@@ -123,7 +123,7 @@ Where hand-rolled EDIFACT code usually goes wrong, `edifact` takes a position
 | **Interchanges are built, not assembled** | One typed `InterchangeHeader` is parsed and written. `InterchangeBuilder` and `Writer` compute `UNZ`; `MessageBuilder` and `MessageWriter` compute `UNT`. No trailing empty element or component is written. |
 | **An honest writer** | A message dropped without `finish()` gets no `UNT`; after a failed write the writer is poisoned and every later call returns `E072`. Refusals write nothing. |
 | **The envelope is checked against the standard** | Structure, reference pairing and all control counts; every service-segment value against its ISO 9735-10 representation for syntax versions 1–4; S004 as a real date and time; interactive, security and trailing segments refused by name. |
-| **`CONTRL` from the report** | The acknowledgement is built from the validation report, so it cannot disagree with what you found. Each finding lands at the lowest level that can locate it and carry its code (ISO 9735-4 Annex A). |
+| **`CONTRL` from the report** | The acknowledgement is built from the validation report, so it cannot disagree with what you found. Each finding lands at the lowest level that can locate it and carry its code (ISO 9735-4 Annex A). A broken interchange, faults another checker found, or decisions stored for later go through the same rules as typed, checked locations. |
 | **Layered validation** | Envelope, syntax, charset, structure, code-list and profile checks write into one report with stable codes, byte spans and rule IDs. |
 | **Representations enforced** | `an..35`, `n8`, `a1`: length in characters, not bytes (§6); a numeric length excludes sign, decimal mark and exponent (§10). Version-dependent positions (S004 DE 0017 `n6`/`n8`) are checked per version. |
 | **Identifiers, not indices** | Address a field by its data element identifier. The derive resolves it at compile time, so a stale identifier fails the build. `SegmentLayout::audit` checks a hand-written layout against a corpus. |
@@ -180,11 +180,11 @@ Their Rust snippets are doctests: compiled and run, except `no_run` blocks
 | [Streaming](https://hupe1980.github.io/edifact/docs/streaming/) | Reader iterators, message windows, typed extraction |
 | [Validation](https://hupe1980.github.io/edifact/docs/validation/) | `Validator`, `ValidationContext`, the validation layers (envelope, syntax, charset, structure, code list, profile) |
 | [Segment Groups](https://hupe1980.github.io/edifact/docs/segment-groups/) | Group trees, ordered groups, placements, group-scoped rules |
-| [CONTRL](https://hupe1980.github.io/edifact/docs/contrl/) | Acknowledgements and rejections from a validation report |
+| [CONTRL](https://hupe1980.github.io/edifact/docs/contrl/) | Acknowledgements and rejections from a validation report, a broken interchange or stored faults |
 | [Profile Packs](https://hupe1980.github.io/edifact/docs/profile-packs/) | Authoring, composing, and filtering business rules |
 | [Diagnostics](https://hupe1980.github.io/edifact/docs/diagnostics/) | `miette` integration |
 | [Async Integration](https://hupe1980.github.io/edifact/docs/async-integration/) | Bridging to `tokio` |
-| [Error Reference](https://hupe1980.github.io/edifact/docs/error-reference/) | Every stable code: `E001`–`E061`, `E066`–`E072` |
+| [Error Reference](https://hupe1980.github.io/edifact/docs/error-reference/) | Every stable code: `E001`–`E061`, `E066`–`E073` |
 | [Performance](https://hupe1980.github.io/edifact/docs/performance/) | Allocation budget, memory bounds, benchmarks, tuning |
 
 The [threat model](crates/edifact/THREAT_MODEL.md) covers hostile input,
@@ -235,7 +235,7 @@ assert_eq!(
 # Ok::<(), edifact::EdifactError>(())
 ```
 
-It also ships **`CONTRL`** (ISO 9735-4), generated from a validation report:
+It also ships **`CONTRL`** (ISO 9735-4), generated from a validation report or from fault locations:
 
 ```rust
 use edifact::{Contrl, from_bytes, validate_envelope};

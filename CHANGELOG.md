@@ -10,6 +10,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] — 2026-12-03
+
+A `CONTRL` from fault locations: for an interchange that does not parse, for
+faults another checker found, or later from stored values. Breaking changes
+are listed under **Migration**.
+
+### Added
+
+- `ContrlSubject`: the subject's `UNB` address, the messages and groups a
+  report can name, and whether it was read to the end. Built from a
+  validated or recovered interchange, or by hand (`new`, `with_message`,
+  `with_group`).
+- `Contrl::from_locations(&subject, &locations, &options)`.
+- `ContrlLocation::{uci, ucf, ucm, ucs, ucd}` with `with_service_segment`,
+  `with_element` and `with_component`, each checking ISO 9735-4 Annex A and
+  the type's invariants.
+- `InterchangeAddress::new`, `MessageIdentity::new` (+
+  `with_association_code`), `GroupIdentity`, `InterchangeHeader::address`;
+  all three exported at the crate root.
+- `E073` `InvalidContrlInput`.
+- With `serde`, every `CONTRL` input round-trips and is checked again when
+  decoded.
+
+### Changed — breaking
+
+- `Contrl::from_recovered` is removed; use `ContrlSubject::recovered` and
+  `from_locations`.
+- `Contrl::receipt` and `receipt_with` take an `&InterchangeAddress`.
+
+### Fixed
+
+- A decoded `ContrlLocation` that broke its invariants (a `UCD` without an
+  element) panicked when rendered. Decoding now refuses it (`E073`).
+- `CONTRL` assembly was quadratic in messages × findings; it is linear.
+
+### Migration
+
+| 0.20 | 0.21 |
+|---|---|
+| `Contrl::from_recovered(&recovered, &extra, &options)` | `Contrl::from_locations(&ContrlSubject::recovered(&recovered)?, &locations, &options)` with `locations` = `recovered.fault_locations()` plus `extra` |
+| `Contrl::receipt(&validated.interchange)` | `Contrl::receipt(&validated.interchange.header.address())` |
+| hand-written `UCM`/`UCS`/`UCD` segments | `ContrlLocation::{ucm, ucs, ucd}` and `from_locations` |
+
 ## [0.20.0] — 2026-11-15
 
 Hardened against hostile input and honest on output: bounded by default,
@@ -2024,7 +2067,8 @@ Initial public release.  See commit history for full details.
 
 ---
 
-[Unreleased]: https://github.com/hupe1980/edifact/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/hupe1980/edifact/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/hupe1980/edifact/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/hupe1980/edifact/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/hupe1980/edifact/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/hupe1980/edifact/compare/v0.17.0...v0.18.0

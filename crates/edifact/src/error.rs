@@ -1096,6 +1096,26 @@ pub enum EdifactError {
         value: String,
     },
 
+    /// A value given to build or load a `CONTRL` input breaks its rules.
+    ///
+    /// Raised by the constructors and the `serde` decoding of
+    /// [`InterchangeAddress`][crate::InterchangeAddress],
+    /// [`MessageIdentity`][crate::MessageIdentity],
+    /// [`GroupIdentity`][crate::GroupIdentity],
+    /// [`ContrlLocation`][crate::contrl::ContrlLocation] and
+    /// [`ContrlSubject`][crate::contrl::ContrlSubject], and by
+    /// [`Contrl::from_locations`][crate::contrl::Contrl::from_locations] for a
+    /// location its subject cannot name. Nothing is rendered.
+    #[error("CONTRL input {data_element} {value:?}: {reason}")]
+    InvalidContrlInput {
+        /// What is at fault: a data element (`0020`), or `location`/`subject`.
+        data_element: &'static str,
+        /// The rejected value, as given.
+        value: String,
+        /// The rule it breaks.
+        reason: &'static str,
+    },
+
     /// A segment fits no place at its position in an ordered segment group.
     ///
     /// Raised by [`GroupResolution::findings`][crate::group::GroupResolution::findings]
@@ -1286,6 +1306,7 @@ impl EdifactError {
             Self::TooManyGroupOccurrences { .. } => "E070",
             Self::InvalidGroupSchema { .. } => "E071",
             Self::WriterPoisoned { .. } => "E072",
+            Self::InvalidContrlInput { .. } => "E073",
         }
     }
 
@@ -1441,6 +1462,9 @@ impl EdifactError {
             }
             Self::InvalidGroupSchema { .. } => Some(
                 "Fix the group schema: tags are three upper-case letters, min <= max, max >= 1, one_of lists at least one code, at most 64 nested groups",
+            ),
+            Self::InvalidContrlInput { .. } => Some(
+                "Build CONTRL inputs from the subject's own values; a location must fit its level and name a message or group of its subject",
             ),
             Self::WriterPoisoned { .. } => Some(
                 "Start a new writer; Writer::into_inner returns the sink with the partial output",
@@ -1882,6 +1906,13 @@ impl EdifactError {
             Self::EmptyGroup { group_ref, .. } => Some(Box::new(format!(
                 "Group {group_ref} has no message; ISO 9735-1 §7.3 requires at least one",
             ))),
+            Self::InvalidContrlInput {
+                data_element,
+                value,
+                reason,
+            } => Some(Box::new(format!(
+                "CONTRL input {data_element} cannot be {value:?}: {reason}. Nothing was rendered",
+            ))),
             Self::WriterPoisoned { .. } => Some(Box::new(
                 "The output is incomplete and must not be sent. Close every message with \
                  MessageWriter::finish(); after a failed write start a new Writer \
@@ -2226,6 +2257,7 @@ mod tests {
             E::TooManyGroupOccurrences { .. } => 62,
             E::InvalidGroupSchema { .. } => 63,
             E::WriterPoisoned { .. } => 64,
+            E::InvalidContrlInput { .. } => 65,
         }
     }
 
@@ -2492,6 +2524,11 @@ mod tests {
                 reason: "x",
             },
             E::WriterPoisoned { reason: "x" },
+            E::InvalidContrlInput {
+                data_element: "x",
+                value: h(),
+                reason: "x",
+            },
         ]
     }
 

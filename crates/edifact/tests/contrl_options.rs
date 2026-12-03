@@ -10,7 +10,8 @@
 //! library. The interchanges are synthetic.
 
 use edifact::contrl::{
-    Action, ActionPolicy, Contrl, ContrlIdentifier, ContrlOptions, RejectionScope, ReportingLevel,
+    Action, ActionPolicy, Contrl, ContrlIdentifier, ContrlLocation, ContrlOptions, ContrlSubject,
+    RejectionScope, ReportingLevel,
 };
 use edifact::{
     EdifactError, OwnedSegment, RecoveredInterchange, RecoveryConfig, ValidatedInterchange,
@@ -27,6 +28,17 @@ const UNB_4: &str = "UNB+UNOC:4+4012345000023:500+9900357000004:500+20261001:070
 const MSG_1: &str = "UNH+1+UTILMD:D:11A:UN:S2.1'BGM+E03+X'UNT+3+1'";
 /// The `UCI` every BDEW case starts with, up to (not including) DE 0083.
 const UCI: &str = "UCI+IC9+4012345000023:500+9900357000004:500";
+
+/// The CONTRL for a recovered interchange: its faults plus `extra`.
+fn from_recovered(
+    recovered: &RecoveredInterchange<'_>,
+    extra: &[ContrlLocation],
+    options: &ContrlOptions,
+) -> Result<Contrl, EdifactError> {
+    let mut locations = recovered.fault_locations();
+    locations.extend_from_slice(extra);
+    Contrl::from_locations(&ContrlSubject::recovered(recovered)?, &locations, options)
+}
 
 /// `unb`, `body`, and a `UNZ` counting `count` messages with reference `IC9`.
 fn interchange(unb: &str, body: &str, count: usize) -> String {
@@ -113,8 +125,7 @@ fn syntax_versions_1_to_3_are_answered_with_d_3_un() {
             1,
         );
         let recovered = RecoveredInterchange::scan(raw.as_bytes(), &RecoveryConfig::default());
-        let contrl =
-            Contrl::from_recovered(&recovered, &[], &ContrlOptions::default()).expect("addressed");
+        let contrl = from_recovered(&recovered, &[], &ContrlOptions::default()).expect("addressed");
         assert_eq!(
             contrl.identifier(),
             &ContrlIdentifier::syntax_3(),
@@ -157,8 +168,7 @@ fn an_unknown_or_empty_syntax_version_is_answered_with_4_1_un() {
     ] {
         let raw = interchange(unb, "UNH+1+ORDERS:D:96A:UN'BGM+220'UNT+3+1'", 1);
         let recovered = RecoveredInterchange::scan(raw.as_bytes(), &RecoveryConfig::default());
-        let contrl =
-            Contrl::from_recovered(&recovered, &[], &ContrlOptions::default()).expect("addressed");
+        let contrl = from_recovered(&recovered, &[], &ContrlOptions::default()).expect("addressed");
         assert!(wire(contrl).starts_with("UNH+ACK1+CONTRL:4:1:UN'"), "{unb}");
     }
     assert_eq!(
@@ -260,7 +270,7 @@ fn a_receipt_under_a_7_4_policy_is_refused() {
     let raw = interchange(UNB_3, MSG_1, 1);
     let segments = parse(&raw);
     let validated = validate_envelope(&segments).expect("valid");
-    let result = Contrl::receipt_with(&validated.interchange, &bdew());
+    let result = Contrl::receipt_with(&validated.interchange.header.address(), &bdew());
     assert!(matches!(
         result,
         Err(EdifactError::ActionNotPermitted {
@@ -378,8 +388,9 @@ fn default_options_equal_the_option_less_constructors() {
             .expect("default policy permits everything");
         assert_eq!(plain.segments(), with.segments(), "{raw}");
 
-        let plain = Contrl::receipt(&validated.interchange);
-        let with = Contrl::receipt_with(&validated.interchange, &defaults).expect("permitted");
+        let plain = Contrl::receipt(&validated.interchange.header.address());
+        let with = Contrl::receipt_with(&validated.interchange.header.address(), &defaults)
+            .expect("permitted");
         assert_eq!(plain.segments(), with.segments(), "{raw}");
 
         let plain = Contrl::acknowledgement(&validated);
@@ -449,8 +460,8 @@ fn an_unsupported_charset_names_unb_and_its_s011() {
         syntax_identifier: "UNOX".into(),
     };
     let location = recovered.locate(&error, None).expect("a subject fault");
-    let contrl = Contrl::from_recovered(&recovered, &[location], &ContrlOptions::default())
-        .expect("addressed");
+    let contrl =
+        from_recovered(&recovered, &[location], &ContrlOptions::default()).expect("addressed");
     assert_eq!(
         wire(contrl),
         format!("UNH+ACK1+CONTRL:D:3:UN'{UCI}+4+46+UNB+2:1'UNT+3+ACK1'")
@@ -543,7 +554,7 @@ fn broken_second_tag() -> String {
 fn bdew_per_message_from_recovered_is_byte_exact() {
     let raw = broken_second_tag();
     let recovered = RecoveredInterchange::scan(raw.as_bytes(), &RecoveryConfig::default());
-    let contrl = Contrl::from_recovered(&recovered, &[], &bdew()).expect("only 4s");
+    let contrl = from_recovered(&recovered, &[], &bdew()).expect("only 4s");
     assert_wellformed(&contrl);
     let wire = wire(contrl);
     assert_eq!(
@@ -578,8 +589,7 @@ fn bdew_per_message_from_recovered_is_byte_exact() {
 fn per_level_from_recovered_keeps_the_uci_acknowledged() {
     let raw = broken_second_tag();
     let recovered = RecoveredInterchange::scan(raw.as_bytes(), &RecoveryConfig::default());
-    let contrl =
-        Contrl::from_recovered(&recovered, &[], &ContrlOptions::default()).expect("addressed");
+    let contrl = from_recovered(&recovered, &[], &ContrlOptions::default()).expect("addressed");
     assert_eq!(
         wire(contrl),
         format!(
@@ -592,7 +602,7 @@ fn per_level_from_recovered_keeps_the_uci_acknowledged() {
 fn no_readable_addressing_is_no_contrl() {
     let recovered = RecoveredInterchange::scan(b"\x00\x01not edifact", &RecoveryConfig::default());
     assert!(matches!(
-        Contrl::from_recovered(&recovered, &[], &ContrlOptions::default()),
+        from_recovered(&recovered, &[], &ContrlOptions::default()),
         Err(EdifactError::MissingSegment { ref tag, .. }) if tag == "UNB"
     ));
 }
@@ -605,9 +615,8 @@ fn a_terminal_fault_never_acknowledges() {
     let recovered = RecoveredInterchange::scan(&raw, &RecoveryConfig::default());
     assert!(!recovered.is_complete());
     for scope in [RejectionScope::PerLevel, RejectionScope::Interchange] {
-        let contrl =
-            Contrl::from_recovered(&recovered, &[], &ContrlOptions::new().rejection(scope))
-                .expect("addressed");
+        let contrl = from_recovered(&recovered, &[], &ContrlOptions::new().rejection(scope))
+            .expect("addressed");
         assert_eq!(contrl.action(), Action::Rejected, "{scope:?}");
         assert_wellformed(&contrl);
     }
@@ -617,8 +626,7 @@ fn a_terminal_fault_never_acknowledges() {
     let raw = format!("{UNB_3}UNH+1+UTILMD:D:11A:UN:S2.1'BGM+E03+X");
     let recovered = RecoveredInterchange::scan(raw.as_bytes(), &RecoveryConfig::default());
     assert!(!recovered.is_complete());
-    let contrl =
-        Contrl::from_recovered(&recovered, &[], &ContrlOptions::default()).expect("addressed");
+    let contrl = from_recovered(&recovered, &[], &ContrlOptions::default()).expect("addressed");
     assert_eq!(contrl.action(), Action::Rejected);
     let out = wire(contrl);
     assert!(out.contains(&format!("{UCI}+4'")), "{out}");
@@ -635,8 +643,8 @@ fn extra_locations_are_reported_like_faults() {
         element_index: 1,
     };
     let location = recovered.locate(&error, Some(0)).expect("a subject fault");
-    let contrl = Contrl::from_recovered(&recovered, &[location], &ContrlOptions::default())
-        .expect("addressed");
+    let contrl =
+        from_recovered(&recovered, &[location], &ContrlOptions::default()).expect("addressed");
     assert_eq!(
         wire(contrl),
         format!(
@@ -645,8 +653,7 @@ fn extra_locations_are_reported_like_faults() {
     );
 
     // And with nothing to report, the recovered path acknowledges.
-    let contrl =
-        Contrl::from_recovered(&recovered, &[], &ContrlOptions::default()).expect("addressed");
+    let contrl = from_recovered(&recovered, &[], &ContrlOptions::default()).expect("addressed");
     assert_eq!(
         wire(contrl),
         format!("UNH+ACK1+CONTRL:D:3:UN'{UCI}+7'UNT+3+ACK1'")
@@ -662,8 +669,7 @@ fn a_fault_in_an_unnamed_message_rejects_the_uci() {
         2,
     );
     let recovered = RecoveredInterchange::scan(raw.as_bytes(), &RecoveryConfig::default());
-    let contrl =
-        Contrl::from_recovered(&recovered, &[], &ContrlOptions::default()).expect("addressed");
+    let contrl = from_recovered(&recovered, &[], &ContrlOptions::default()).expect("addressed");
     assert_eq!(
         wire(contrl),
         format!("UNH+ACK1+CONTRL:D:3:UN'{UCI}+4'UNT+3+ACK1'")
@@ -767,7 +773,7 @@ fn replies_pass_validate_envelope() {
         let (segments, validated, report) = subject(&raw);
         for contrl in [
             Contrl::acknowledgement(&validated),
-            Contrl::receipt(&validated.interchange),
+            Contrl::receipt(&validated.interchange.header.address()),
             Contrl::from_report(&validated, &segments, &report),
         ] {
             let bytes = contrl

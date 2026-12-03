@@ -43,7 +43,8 @@ fn main() -> Result<(), EdifactError> {
     );
 
     // The receipt, sent immediately — action code 8, nothing checked yet.
-    let receipt = Contrl::receipt(&validated.interchange).with_message_reference("RCPT1");
+    let receipt =
+        Contrl::receipt(&validated.interchange.header.address()).with_message_reference("RCPT1");
     println!("receipt:         {}", receipt.to_edifact_string()?);
 
     // The acknowledgement, sent after the syntax check — action code 7. Its own

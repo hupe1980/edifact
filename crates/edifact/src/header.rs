@@ -453,6 +453,15 @@ pub struct InterchangeHeader {
 }
 
 impl InterchangeHeader {
+    /// Who a `CONTRL` for this interchange answers.
+    ///
+    /// Copies the syntax identifier and version, both parties with their
+    /// qualifiers and the control reference; nothing else of the header.
+    #[must_use]
+    pub fn address(&self) -> crate::InterchangeAddress {
+        crate::InterchangeAddress::of_header(self)
+    }
+
     /// A header with the mandatory positions; every optional one absent.
     #[must_use]
     pub fn new(

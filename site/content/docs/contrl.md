@@ -1,6 +1,6 @@
 +++
 title = "CONTRL Acknowledgements"
-description = "Generate the ISO 9735-4 syntax and service report message from a validation report — receipt, acknowledgement, and rejection with per-segment error placement."
+description = "Generate the ISO 9735-4 syntax and service report message — receipt, acknowledgement, and rejection with per-segment error placement — from a validation report, a broken interchange, or stored faults."
 weight = 85
 +++
 
@@ -8,7 +8,8 @@ weight = 85
 accepted, or was rejected and where. It is defined by **ISO 9735-4**, part of
 the syntax standard, not of a directory release. `edifact` builds one from a
 [`ValidationReport`](@/docs/validation.md), so the acknowledgement you send and
-the findings you log cannot disagree.
+the findings you log cannot disagree — or from fault locations, for an
+interchange that does not parse or a `CONTRL` sent later.
 
 A `CONTRL` reports on **syntax**, not content (§5.2): "acknowledged" means the
 interchange parsed and its envelope was consistent, not that anyone agreed to
@@ -23,7 +24,7 @@ optional receipt, then the result of the check.
 
 | | Action code | When | Built with |
 |---|---|---|---|
-| **Receipt** | `8` | Immediately, before checking | `Contrl::receipt` |
+| **Receipt** | `8` | Immediately, before checking | `Contrl::receipt(&header.address())` |
 | **Acknowledgement** | `7` | After a clean syntax check | `Contrl::acknowledgement` |
 | **Rejection** | `4` | After a failed syntax check | `Contrl::from_report` |
 
@@ -250,7 +251,7 @@ those rules; no community preset ships.
 An action the policy forbids is `EdifactError::ActionNotPermitted`, naming the
 segment and the code; it is never emitted or rewritten. The
 `_with` constructors (`receipt_with`, `acknowledgement_with`,
-`from_report_with`, `from_recovered`) take the options and return a `Result`;
+`from_report_with`, `from_locations`) take the options and return a `Result`;
 the option-less ones keep the defaults and cannot fail.
 
 The BDEW configuration (CONTRL MIG 2.0b) as caller code:
@@ -295,7 +296,7 @@ assert_eq!(
 
 // A receipt (action 8) is not admitted on the UCI.
 assert!(matches!(
-    Contrl::receipt_with(&validated.interchange, &bdew),
+    Contrl::receipt_with(&validated.interchange.header.address(), &bdew),
     Err(EdifactError::ActionNotPermitted { segment_tag: "UCI", action: "8" })
 ));
 # Ok::<(), edifact::EdifactError>(())
@@ -428,13 +429,13 @@ Service-segment faults are placed as in [Service segments](#service-segments)
 read through `decode_interchange` first; locations are counts, so they do not
 change.
 
-`Contrl::from_recovered` turns the scan into the `CONTRL` itself: addressed
-from the recovered `UNB`, every fault rejecting its level, under the same
-options as `from_report_with`. Locations from another layer — `locate` of a
-typed-layer error — go in as `extra` and are reported the same way:
+`ContrlSubject::recovered` and `Contrl::from_locations` turn the scan into the
+`CONTRL` itself: addressed from the recovered `UNB`, every location rejecting
+its level, under the same options as `from_report_with`. Locations from another
+layer — `locate` of a typed-layer error — are appended to `fault_locations()`:
 
 ```rust
-use edifact::contrl::{Contrl, ContrlOptions, RejectionScope};
+use edifact::contrl::{Contrl, ContrlOptions, ContrlSubject, RejectionScope};
 use edifact::{RecoveredInterchange, RecoveryConfig};
 
 let raw = b"UNB+UNOC:3+4012345000023:500+9900357000004:500+261001:0700+IC9'\
@@ -442,9 +443,10 @@ let raw = b"UNB+UNOC:3+4012345000023:500+9900357000004:500+261001:0700+IC9'\
             UNH+2+UTILMD:D:11A:UN:S2.1'BGME03+X'UNT+3+2'\
             UNZ+2+IC9'";
 let recovered = RecoveredInterchange::scan(raw, &RecoveryConfig::default());
+let subject = ContrlSubject::recovered(&recovered)?;
 
 let options = ContrlOptions::new().rejection(RejectionScope::Interchange);
-let wire = Contrl::from_recovered(&recovered, &[], &options)?
+let wire = Contrl::from_locations(&subject, &recovered.fault_locations(), &options)?
     .with_message_reference("ACK1")
     .to_edifact_string()?;
 
@@ -460,12 +462,81 @@ assert_eq!(
 # Ok::<(), edifact::EdifactError>(())
 ```
 
-- Without readable `UNB` addressing there is no `CONTRL`
+- Without readable `UNB` addressing there is no subject
   (`EdifactError::MissingSegment` with tag `UNB`).
 - A fault in a message whose `UNH` cannot be read rejects the `UCI`, since no
   `UCM` can name it.
-- When the scan ended on a terminal fault, the `UCI` carries `4` whatever the
-  scope: the rest of the interchange was never checked.
+- When the scan ended on a terminal fault the subject is incomplete, and the
+  `UCI` carries `4` whatever the scope: the rest was never checked.
+
+---
+
+## Faults found elsewhere, `CONTRL` sent later
+
+A `ContrlSubject` is what a `CONTRL` needs of the subject: the `UNB` address,
+the messages (and groups) it can name, and whether it was read to the end.
+`ContrlLocation` is one fault in `CONTRL` coordinates. Both are plain values:
+
+- **Build them by hand** when another checker found the faults:
+  `ContrlLocation::{uci, ucf, ucm, ucs, ucd}` plus `with_service_segment`,
+  `with_element` and `with_component`. Each refuses a code Annex A forbids at
+  its level, a position of 0 or a service segment on the wrong level
+  (`E073`). A hand-built subject lists only the messages its locations name;
+  a location's message index points into that list.
+- **Store them** (feature `serde`) when the `CONTRL` is sent later — after an
+  outbox, after a restart. Decoding checks them again, so a tampered record is
+  `E073`, never a malformed `CONTRL`.
+
+```rust
+use edifact::contrl::{
+    Action, ActionPolicy, Contrl, ContrlIdentifier, ContrlLocation, ContrlOptions, ContrlSubject,
+    RejectionScope, ReportingLevel, SyntaxError,
+};
+use edifact::{Charset, InterchangeAddress, MessageIdentity, Party, SyntaxVersion};
+
+let address = InterchangeAddress::new(
+    Charset::UnoC,
+    SyntaxVersion::V3,
+    Party::new("4012345000023").with_qualifier("500"),
+    Party::new("9900357000004").with_qualifier("500"),
+    "IC9",
+)?;
+// Only the broken message is listed: index 0 below.
+let subject = ContrlSubject::new(address).with_message(
+    MessageIdentity::new("2", "UTILMD", "D", "11A", "UN")?.with_association_code("S2.1")?,
+)?;
+// Segment 2 (UNH = 1), data element 1 (the tag): invalid value.
+let faults = [ContrlLocation::ucd(0, 2, 1, SyntaxError::InvalidValue)?];
+
+let bdew = ContrlOptions::new()
+    .identifier(ContrlIdentifier::syntax_3().with_association("2.0b")?)
+    .actions(
+        ActionPolicy::new()
+            .permit(ReportingLevel::Interchange, &[Action::Acknowledged, Action::Rejected])
+            .permit(ReportingLevel::Message, &[Action::Rejected]),
+    )
+    .rejection(RejectionScope::Interchange);
+
+let wire = Contrl::from_locations(&subject, &faults, &bdew)?
+    .with_message_reference("ACK1")
+    .to_edifact_string()?;
+assert_eq!(
+    wire,
+    "UNH+ACK1+CONTRL:D:3:UN:2.0b'\
+     UCI+IC9+4012345000023:500+9900357000004:500+4'\
+     UCM+2+UTILMD:D:11A:UN:S2.1+4'UCS+2'UCD+12+1'\
+     UNT+6+ACK1'",
+);
+
+// A fault in UNH/UNT itself is a UCM with the service segment: UCM+…+4+29+UNT.
+let count = ContrlLocation::ucm(0, SyntaxError::ControlCountMismatch)?.with_service_segment("UNT")?;
+assert_eq!(count.service_segment(), Some("UNT"));
+# Ok::<(), edifact::EdifactError>(())
+```
+
+`from_locations` refuses a location that names a message or group its subject
+does not list. No locations give the acknowledgement (`7`). A receipt needs
+only the address: `Contrl::receipt(&address)`.
 
 ---
 

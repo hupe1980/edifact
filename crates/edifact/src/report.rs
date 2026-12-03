@@ -326,6 +326,7 @@ impl FindingKind {
             | E::SegmentLayoutMismatch { .. }
             | E::ActionNotPermitted { .. }
             | E::InvalidContrlIdentifier { .. }
+            | E::InvalidContrlInput { .. }
             | E::InvalidGroupSchema { .. }
             | E::WriterPoisoned { .. } => Self::Other,
         }

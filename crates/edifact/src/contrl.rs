@@ -17,7 +17,7 @@
 //!    [`Contrl::from_report`].
 //!
 //! If the subject interchange requested an acknowledgement (`UNB` DE 0031 —
-//! [`InterchangeEnvelope::ack_requested`]), the second message is mandatory.
+//! [`InterchangeEnvelope::ack_requested`](crate::InterchangeEnvelope::ack_requested)), the second message is mandatory.
 //!
 //! # Reporting levels
 //!
@@ -53,7 +53,7 @@
 //! Community rules — a guide that admits fewer codes or rejects whole
 //! interchanges — are expressed this way; the module ships no community preset.
 //! Pass options to [`Contrl::receipt_with`], [`Contrl::acknowledgement_with`],
-//! [`Contrl::from_report_with`] or [`Contrl::from_recovered`].
+//! [`Contrl::from_report_with`] or [`Contrl::from_locations`].
 //!
 //! # Example
 //!
@@ -80,11 +80,9 @@ pub(crate) mod location;
 pub use location::ContrlLocation;
 pub(crate) use location::{Anchor, Detail, Target, anchor_for_code, detail_of, place};
 
-use crate::envelope::{
-    FunctionalGroupEnvelope, InterchangeEnvelope, MessageEnvelope, ValidatedInterchange,
-};
+use crate::envelope::ValidatedInterchange;
 use crate::model::{Element, OwnedElement, OwnedSegment, Segment};
-use crate::recover::{MessageIdentity, RecoveredInterchange};
+use crate::recover::{GroupIdentity, InterchangeAddress, MessageIdentity, RecoveredInterchange};
 use crate::report::{ValidationIssue, ValidationReport};
 use crate::{EdifactError, Writer};
 
@@ -790,7 +788,7 @@ pub enum RejectionScope {
 /// derived from the subject's syntax version, every action permitted,
 /// [`RejectionScope::PerLevel`], warnings reported. Pass options to
 /// [`Contrl::receipt_with`], [`Contrl::acknowledgement_with`],
-/// [`Contrl::from_report_with`] or [`Contrl::from_recovered`].
+/// [`Contrl::from_report_with`] or [`Contrl::from_locations`].
 ///
 /// # Example
 ///
@@ -909,6 +907,14 @@ impl Finding {
         self.location.level()
     }
 
+    /// Sort key: the message, then the group (`usize::MAX` for none).
+    fn key(&self) -> (usize, usize) {
+        (
+            self.message_index().unwrap_or(usize::MAX),
+            self.location.group().unwrap_or(usize::MAX),
+        )
+    }
+
     /// The flat message index this finding belongs to, if it is inside a message.
     fn message_index(&self) -> Option<usize> {
         match self.level() {
@@ -972,151 +978,307 @@ impl LevelError {
     }
 }
 
-/// What a `UCM` names a message by: DE 0062 and S009, copied from the subject.
+/// What a `CONTRL` answers, without the subject's bytes: its `UNB` address,
+/// the messages and groups a report can name, in document order, and whether
+/// the subject was read to its end.
+///
+/// A [`ContrlLocation`]'s message and group indices point into these lists.
+/// [`recovered`](Self::recovered) and [`validated`](Self::validated) list the
+/// whole interchange, so the locations a scan or a validation run gives line
+/// up as they are. A subject built by hand lists only the messages its
+/// locations name — a clean message is never reported (ISO 9735-4 §5.3.4).
+///
+/// With the `serde` feature a subject round-trips, so a receiver can store
+/// the subject and its locations when the interchange arrives and build the
+/// `CONTRL` later with [`Contrl::from_locations`]. Decoding checks every
+/// group index.
+///
+/// ```
+/// use edifact::contrl::{Contrl, ContrlLocation, ContrlOptions, ContrlSubject, SyntaxError};
+/// use edifact::{Charset, InterchangeAddress, MessageIdentity, Party, SyntaxVersion};
+///
+/// let address = InterchangeAddress::new(
+///     Charset::UnoC,
+///     SyntaxVersion::V3,
+///     Party::new("SENDER"),
+///     Party::new("RECEIVER"),
+///     "IC9",
+/// )?;
+/// let subject = ContrlSubject::new(address)
+///     .with_message(MessageIdentity::new("2", "ORDERS", "D", "96A", "UN")?)?;
+/// // The tag of segment 2 of message 0 is invalid.
+/// let fault = ContrlLocation::ucd(0, 2, 1, SyntaxError::InvalidValue)?;
+///
+/// let wire = Contrl::from_locations(&subject, &[fault], &ContrlOptions::default())?
+///     .with_message_reference("ACK1")
+///     .to_edifact_string()?;
+/// assert_eq!(
+///     wire,
+///     "UNH+ACK1+CONTRL:D:3:UN'UCI+IC9+SENDER+RECEIVER+7'\
+///      UCM+2+ORDERS:D:96A:UN+4'UCS+2'UCD+12+1'UNT+6+ACK1'"
+/// );
+/// # Ok::<(), edifact::EdifactError>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct MessageName {
-    reference: String,
-    message_type: String,
-    version: String,
-    release: String,
-    agency: String,
-    /// DE 0057; empty when the subject has none.
-    association: String,
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "ContrlSubjectData"))]
+pub struct ContrlSubject {
+    address: InterchangeAddress,
+    messages: Vec<SubjectMessage>,
+    /// Empty when the subject uses no groups.
+    groups: Vec<Option<GroupIdentity>>,
+    complete: bool,
 }
 
-impl From<&MessageEnvelope> for MessageName {
-    fn from(message: &MessageEnvelope) -> Self {
-        Self {
-            reference: message.message_ref.clone(),
-            message_type: message.message_type.clone(),
-            version: message.version.clone(),
-            release: message.release.clone(),
-            agency: message.controlling_agency.clone(),
-            association: message.association_code.clone(),
-        }
-    }
-}
-
-impl From<&MessageIdentity> for MessageName {
-    fn from(identity: &MessageIdentity) -> Self {
-        Self {
-            reference: identity.message_ref().to_owned(),
-            message_type: identity.message_type().to_owned(),
-            version: identity.version().to_owned(),
-            release: identity.release().to_owned(),
-            agency: identity.controlling_agency().to_owned(),
-            association: identity.association_code().to_owned(),
-        }
-    }
-}
-
-/// What a `UCF` names a group by: DE 0048, S006 and S007, copied from the subject.
+/// One message of a subject: its identity (`None` when its `UNH` could not be
+/// read) and the group it sits in.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct GroupName {
-    reference: String,
-    sender: String,
-    sender_qualifier: String,
-    recipient: String,
-    recipient_qualifier: String,
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+struct SubjectMessage {
+    identity: Option<MessageIdentity>,
+    group: Option<usize>,
 }
 
-impl From<&FunctionalGroupEnvelope> for GroupName {
-    fn from(group: &FunctionalGroupEnvelope) -> Self {
+impl ContrlSubject {
+    /// A subject with `address` and no messages yet.
+    #[must_use]
+    pub fn new(address: InterchangeAddress) -> Self {
         Self {
-            reference: group.group_ref.clone(),
-            sender: group.app_sender.clone(),
-            sender_qualifier: group.app_sender_qualifier.clone(),
-            recipient: group.app_recipient.clone(),
-            recipient_qualifier: group.app_recipient_qualifier.clone(),
+            address,
+            messages: Vec::new(),
+            groups: Vec::new(),
+            complete: true,
         }
     }
-}
 
-/// The structure of a subject interchange, as far as a `CONTRL` needs it.
-struct Shape {
-    /// Each message by flat index: its name (`None` when unreadable) and the
-    /// group it sits in.
-    messages: Vec<(Option<MessageName>, Option<usize>)>,
-    /// Each group by index: its name (`None` when unreadable). Empty when the
-    /// subject uses no groups.
-    groups: Vec<Option<GroupName>>,
-}
+    /// Append a message of an interchange without groups.
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] when the subject already has
+    /// groups: ISO 9735-4 §5.3.1 reports messages either directly or inside
+    /// groups, never both.
+    pub fn with_message(mut self, identity: MessageIdentity) -> Result<Self, EdifactError> {
+        if !self.groups.is_empty() {
+            return Err(subject_error("has groups; add the message with with_group"));
+        }
+        self.messages.push(SubjectMessage {
+            identity: Some(identity),
+            group: None,
+        });
+        Ok(self)
+    }
 
-impl Shape {
-    fn of_validated(subject: &ValidatedInterchange) -> Self {
+    /// Append a group and the messages inside it.
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] when the subject already has
+    /// messages outside groups (ISO 9735-4 §5.3.1).
+    pub fn with_group(
+        mut self,
+        group: GroupIdentity,
+        messages: impl IntoIterator<Item = MessageIdentity>,
+    ) -> Result<Self, EdifactError> {
+        if self.messages.iter().any(|m| m.group.is_none()) {
+            return Err(subject_error("has messages outside groups"));
+        }
+        let index = self.groups.len();
+        self.groups.push(Some(group));
+        self.messages
+            .extend(messages.into_iter().map(|identity| SubjectMessage {
+                identity: Some(identity),
+                group: Some(index),
+            }));
+        Ok(self)
+    }
+
+    /// The subject of a validated interchange: every message and group.
+    #[must_use]
+    pub fn validated(subject: &ValidatedInterchange) -> Self {
+        let mut this = Self::new(subject.interchange.header.address());
         if subject.functional_groups.is_empty() {
-            return Self {
-                messages: subject
-                    .messages
-                    .iter()
-                    .map(|m| (Some(MessageName::from(m)), None))
-                    .collect(),
-                groups: Vec::new(),
-            };
+            this.messages = subject
+                .messages
+                .iter()
+                .map(|m| SubjectMessage {
+                    identity: Some(m.into()),
+                    group: None,
+                })
+                .collect();
+            return this;
         }
         // `ValidatedInterchange::messages` is the concatenation of the groups'
         // message lists in document order, which is the flat index findings
         // are keyed by.
-        let mut messages = Vec::new();
-        let mut groups = Vec::new();
         for (index, group) in subject.functional_groups.iter().enumerate() {
-            messages.extend(
-                group
-                    .messages
-                    .iter()
-                    .map(|m| (Some(MessageName::from(m)), Some(index))),
-            );
-            groups.push(Some(GroupName::from(group)));
+            this.messages
+                .extend(group.messages.iter().map(|m| SubjectMessage {
+                    identity: Some(m.into()),
+                    group: Some(index),
+                }));
+            this.groups.push(Some(group.into()));
         }
-        Self { messages, groups }
+        this
     }
 
-    fn of_recovered(recovered: &RecoveredInterchange<'_>) -> Self {
-        Self {
+    /// The subject of an interchange read by the recovering scan, as scanned:
+    /// every message and group, unreadable identities included, and whether
+    /// the scan reached the end.
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::MissingSegment`] with tag `UNB` when the scan has no
+    /// readable addressing ([`RecoveredInterchange::address`] is `None`): a
+    /// `CONTRL` with invented parties is worse than none.
+    pub fn recovered(recovered: &RecoveredInterchange<'_>) -> Result<Self, EdifactError> {
+        let address = recovered
+            .address()
+            .ok_or_else(|| EdifactError::MissingSegment {
+                tag: "UNB".to_owned(),
+                expected_position: "interchange header with readable sender, recipient and \
+                                     control reference"
+                    .to_owned(),
+            })?;
+        Ok(Self {
+            address: address.clone(),
             messages: recovered
                 .messages()
                 .iter()
-                .map(|w| (w.identity().map(MessageName::from), w.group()))
-                .collect(),
-            groups: (0..recovered.groups().len())
-                .map(|g| {
-                    let reference = recovered.groups()[g].group_ref()?.to_owned();
-                    let [sender, sender_qualifier, recipient, recipient_qualifier] =
-                        recovered.group_parties(g);
-                    Some(GroupName {
-                        reference,
-                        sender,
-                        sender_qualifier,
-                        recipient,
-                        recipient_qualifier,
-                    })
+                .map(|w| SubjectMessage {
+                    identity: w.identity().cloned(),
+                    group: w.group(),
                 })
                 .collect(),
-        }
+            groups: (0..recovered.groups().len())
+                .map(|g| recovered.group_identity(g))
+                .collect(),
+            complete: recovered.is_complete(),
+        })
+    }
+
+    /// Who the `CONTRL` answers.
+    #[must_use]
+    pub fn address(&self) -> &InterchangeAddress {
+        &self.address
+    }
+
+    /// The number of messages listed.
+    #[must_use]
+    pub fn message_count(&self) -> usize {
+        self.messages.len()
+    }
+
+    /// The identity of message `index`; `None` when out of range or unreadable.
+    #[must_use]
+    pub fn message(&self, index: usize) -> Option<&MessageIdentity> {
+        self.messages.get(index)?.identity.as_ref()
+    }
+
+    /// The identity of group `index`; `None` when out of range or unreadable.
+    #[must_use]
+    pub fn group(&self, index: usize) -> Option<&GroupIdentity> {
+        self.groups.get(index)?.as_ref()
+    }
+
+    /// Whether the subject was read to its end. A `CONTRL` for an incomplete
+    /// subject rejects the `UCI`: the rest was never checked.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.complete
     }
 
     /// Whether a `UCM` (and, in a grouped subject, the `UCF` above it) can
     /// name message `index`.
     fn names_message(&self, index: usize) -> bool {
-        let Some((name, group)) = self.messages.get(index) else {
+        let Some(message) = self.messages.get(index) else {
             return false;
         };
-        name.is_some() && (self.groups.is_empty() || group.is_some_and(|g| self.names_group(g)))
+        message.identity.is_some()
+            && (self.groups.is_empty() || message.group.is_some_and(|g| self.names_group(g)))
     }
 
     /// Whether a `UCF` can name group `index`.
     fn names_group(&self, index: usize) -> bool {
         self.groups.get(index).is_some_and(Option::is_some)
     }
+
+    /// Refuse a location that names a message or group the subject does not
+    /// list, or a group its message is not in.
+    fn check(&self, location: &ContrlLocation) -> Result<(), EdifactError> {
+        let fits = match (location.message(), location.group()) {
+            (Some(m), group) => self
+                .messages
+                .get(m)
+                .is_some_and(|message| group.is_none() || group == message.group),
+            (None, Some(g)) => g < self.groups.len(),
+            (None, None) => true,
+        };
+        if fits {
+            Ok(())
+        } else {
+            Err(EdifactError::InvalidContrlInput {
+                data_element: "location",
+                value: location.to_string(),
+                reason: "names a message or group its subject does not list",
+            })
+        }
+    }
+}
+
+fn subject_error(reason: &'static str) -> EdifactError {
+    EdifactError::InvalidContrlInput {
+        data_element: "subject",
+        value: String::new(),
+        reason,
+    }
+}
+
+/// The wire form of [`ContrlSubject`], checked on the way in.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+struct ContrlSubjectData {
+    address: InterchangeAddress,
+    messages: Vec<SubjectMessage>,
+    groups: Vec<Option<GroupIdentity>>,
+    complete: bool,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<ContrlSubjectData> for ContrlSubject {
+    type Error = EdifactError;
+
+    fn try_from(data: ContrlSubjectData) -> Result<Self, EdifactError> {
+        if let Some(bad) = data
+            .messages
+            .iter()
+            .filter_map(|m| m.group)
+            .find(|&g| g >= data.groups.len())
+        {
+            return Err(EdifactError::InvalidContrlInput {
+                data_element: "subject",
+                value: bad.to_string(),
+                reason: "a message names a group the subject does not list",
+            });
+        }
+        Ok(Self {
+            address: data.address,
+            messages: data.messages,
+            groups: data.groups,
+            complete: data.complete,
+        })
+    }
 }
 
 /// A `CONTRL` message under construction.
 ///
-/// Build one with [`receipt`][Self::receipt], [`acknowledgement`][Self::acknowledgement],
+/// Build one with [`receipt`][Self::receipt], [`acknowledgement`][Self::acknowledgement]
 /// or [`from_report`][Self::from_report] — or their `_with` forms, which take
-/// [`ContrlOptions`] — or, for an interchange that does not parse, with
-/// [`from_recovered`][Self::from_recovered]. Render it with
-/// [`segments`][Self::segments] or [`to_edifact_string`][Self::to_edifact_string].
+/// [`ContrlOptions`] — or with [`from_locations`][Self::from_locations] from a
+/// [`ContrlSubject`] and fault locations: an interchange that does not parse,
+/// faults found by another checker, or decisions stored for later. Render it
+/// with [`segments`][Self::segments] or [`to_edifact_string`][Self::to_edifact_string].
 ///
 /// The message reference defaults to the subject interchange's control reference,
 /// which keeps a `CONTRL` traceable to what it answers without the caller having
@@ -1124,11 +1286,7 @@ impl Shape {
 /// [`with_message_reference`][Self::with_message_reference].
 #[derive(Debug, Clone)]
 pub struct Contrl {
-    control_ref: String,
-    sender: String,
-    sender_qualifier: String,
-    recipient: String,
-    recipient_qualifier: String,
+    address: InterchangeAddress,
     identifier: ContrlIdentifier,
     action: Action,
     interchange_error: Option<LevelError>,
@@ -1151,7 +1309,7 @@ pub struct Contrl {
 struct MessageReport {
     /// Flat index of the message in the subject interchange.
     index: usize,
-    name: MessageName,
+    name: MessageIdentity,
     action: Action,
     error: Option<LevelError>,
 }
@@ -1159,32 +1317,17 @@ struct MessageReport {
 /// One `UCF` and the `UCM`s beneath it.
 #[derive(Debug, Clone)]
 struct GroupReport {
-    name: GroupName,
+    name: GroupIdentity,
     action: Action,
     error: Option<LevelError>,
     messages: Vec<MessageReport>,
 }
 
 impl Contrl {
-    fn base(interchange: &InterchangeEnvelope, action: Action, options: &ContrlOptions) -> Self {
+    fn base(address: &InterchangeAddress, action: Action, options: &ContrlOptions) -> Self {
         Self {
-            control_ref: interchange.header.control_ref.clone(),
-            sender: interchange.header.sender.id.clone(),
-            sender_qualifier: interchange
-                .header
-                .sender
-                .qualifier
-                .clone()
-                .unwrap_or_default(),
-            recipient: interchange.header.recipient.id.clone(),
-            recipient_qualifier: interchange
-                .header
-                .recipient
-                .qualifier
-                .clone()
-                .unwrap_or_default(),
-            identifier: options
-                .resolve_identifier(&interchange.header.syntax_version.number().to_string()),
+            address: address.clone(),
+            identifier: options.resolve_identifier(address.syntax_version()),
             action,
             interchange_error: None,
             message_ref: None,
@@ -1197,10 +1340,12 @@ impl Contrl {
     /// The receipt message of ISO 9735-4 §5.3.1 — action code `8`.
     ///
     /// Says only that the interchange arrived. It carries no per-message
-    /// reporting, because nothing has been checked yet.
+    /// reporting, because nothing has been checked yet — so the address is all
+    /// it needs: [`InterchangeHeader::address`](crate::InterchangeHeader::address)
+    /// of a header read before the body, or a stored [`InterchangeAddress`].
     #[must_use]
-    pub fn receipt(interchange: &InterchangeEnvelope) -> Self {
-        Self::base(interchange, Action::Received, &ContrlOptions::default())
+    pub fn receipt(address: &InterchangeAddress) -> Self {
+        Self::base(address, Action::Received, &ContrlOptions::default())
     }
 
     /// [`receipt`](Self::receipt) under `options`.
@@ -1210,10 +1355,10 @@ impl Contrl {
     /// [`EdifactError::ActionNotPermitted`] when the policy does not admit `8`
     /// on `UCI`.
     pub fn receipt_with(
-        interchange: &InterchangeEnvelope,
+        address: &InterchangeAddress,
         options: &ContrlOptions,
     ) -> Result<Self, EdifactError> {
-        Self::base(interchange, Action::Received, options).checked(options)
+        Self::base(address, Action::Received, options).checked(options)
     }
 
     /// Acknowledge a clean interchange — action code `7` throughout.
@@ -1224,7 +1369,7 @@ impl Contrl {
     #[must_use]
     pub fn acknowledgement(subject: &ValidatedInterchange) -> Self {
         Self::base(
-            &subject.interchange,
+            &subject.interchange.header.address(),
             Action::Acknowledged,
             &ContrlOptions::default(),
         )
@@ -1240,7 +1385,12 @@ impl Contrl {
         subject: &ValidatedInterchange,
         options: &ContrlOptions,
     ) -> Result<Self, EdifactError> {
-        Self::base(&subject.interchange, Action::Acknowledged, options).checked(options)
+        Self::base(
+            &subject.interchange.header.address(),
+            Action::Acknowledged,
+            options,
+        )
+        .checked(options)
     }
 
     /// Report the outcome of a validation run.
@@ -1305,42 +1455,47 @@ impl Contrl {
         Self::reporting(subject, segments, report, options).checked(options)
     }
 
-    /// Build a `CONTRL` for an interchange read by the recovering scan.
+    /// Build a `CONTRL` from a [`ContrlSubject`] and fault locations.
     ///
-    /// The answer to an interchange that does not parse: addressed from the
-    /// recovered `UNB`, with every fault of the scan and every location in
-    /// `extra` (findings from another layer, for example
-    /// [`RecoveredInterchange::locate`] of a typed-layer error) reported as a
-    /// rejection of its level, under the same rules and options as
-    /// [`from_report_with`](Self::from_report_with).
+    /// Every location is reported as a rejection of its level, under the same
+    /// rules and options as [`from_report_with`](Self::from_report_with). No
+    /// locations give the acknowledgement (`7`).
     ///
-    /// - A fault in a message whose `UNH` identity cannot be read (or in a
-    ///   group whose reference cannot be read) cannot be named by a `UCM`
-    ///   (`UCF`): it rejects the `UCI`, without DE 0085.
-    /// - When the scan ended on a terminal fault (an invalid `UNA`, a limit, an
-    ///   unterminated segment), the rest of the interchange was never checked,
-    ///   so the `UCI` carries `4` whatever the scope — never `7`.
+    /// - An interchange that does not parse:
+    ///   [`ContrlSubject::recovered`] and
+    ///   [`RecoveredInterchange::fault_locations`], plus
+    ///   [`RecoveredInterchange::locate`] of any other error about the same input.
+    /// - Faults found by another checker: [`ContrlLocation::ucm`],
+    ///   [`ucs`](ContrlLocation::ucs), [`ucd`](ContrlLocation::ucd), ….
+    /// - Later, from stored values: subject and locations round-trip through
+    ///   `serde` and are checked again when decoded.
+    ///
+    /// A fault in a message whose `UNH` identity cannot be read (or in a group
+    /// whose reference cannot be read) cannot be named by a `UCM` (`UCF`): it
+    /// rejects the `UCI`, without DE 0085. When the subject is
+    /// [incomplete](ContrlSubject::is_complete), the rest was never checked, so
+    /// the `UCI` carries `4` whatever the scope — never `7`.
     ///
     /// # Errors
     ///
-    /// - [`EdifactError::MissingSegment`] with tag `UNB` when the scan has no
-    ///   readable addressing ([`RecoveredInterchange::address`] is `None`): a
-    ///   `CONTRL` with invented parties is worse than none.
+    /// - [`EdifactError::InvalidContrlInput`] for a location naming a message
+    ///   or group the subject does not list, or a group its message is not in.
     /// - [`EdifactError::ActionNotPermitted`] as for
     ///   [`from_report_with`](Self::from_report_with).
     ///
     /// # Example
     ///
     /// ```
-    /// use edifact::contrl::{Contrl, ContrlOptions};
+    /// use edifact::contrl::{Contrl, ContrlOptions, ContrlSubject};
     /// use edifact::{RecoveredInterchange, RecoveryConfig};
     ///
     /// // The second segment of the message has a broken tag (`BGME03`).
     /// let raw = b"UNB+UNOC:3+S+R+260101:0900+IC1'\
     ///             UNH+1+ORDERS:D:96A:UN'BGME03+X'UNT+3+1'UNZ+1+IC1'";
     /// let recovered = RecoveredInterchange::scan(raw, &RecoveryConfig::default());
+    /// let subject = ContrlSubject::recovered(&recovered)?;
     ///
-    /// let wire = Contrl::from_recovered(&recovered, &[], &ContrlOptions::default())?
+    /// let wire = Contrl::from_locations(&subject, &recovered.fault_locations(), &ContrlOptions::default())?
     ///     .with_message_reference("ACK1")
     ///     .to_edifact_string()?;
     /// assert_eq!(
@@ -1350,49 +1505,24 @@ impl Contrl {
     /// );
     /// # Ok::<(), edifact::EdifactError>(())
     /// ```
-    pub fn from_recovered(
-        recovered: &RecoveredInterchange<'_>,
-        extra: &[ContrlLocation],
+    pub fn from_locations(
+        subject: &ContrlSubject,
+        locations: &[ContrlLocation],
         options: &ContrlOptions,
     ) -> Result<Self, EdifactError> {
-        let address = recovered
-            .address()
-            .ok_or_else(|| EdifactError::MissingSegment {
-                tag: "UNB".to_owned(),
-                expected_position: "interchange header with readable sender, recipient and \
-                                     control reference"
-                    .to_owned(),
-            })?;
-        let mut contrl = Self {
-            control_ref: address.control_ref().to_owned(),
-            sender: address.sender_id().to_owned(),
-            sender_qualifier: address.sender_qualifier().to_owned(),
-            recipient: address.recipient_id().to_owned(),
-            recipient_qualifier: address.recipient_qualifier().to_owned(),
-            identifier: options.resolve_identifier(address.syntax_version()),
-            action: Action::Acknowledged,
-            interchange_error: None,
-            message_ref: None,
-            messages: Vec::new(),
-            groups: Vec::new(),
-            findings: Vec::new(),
-        };
-        let findings = recovered
-            .fault_locations()
-            .into_iter()
-            .chain(extra.iter().cloned())
+        for location in locations {
+            subject.check(location)?;
+        }
+        let mut contrl = Self::base(&subject.address, Action::Acknowledged, options);
+        let findings = locations
+            .iter()
             .map(|location| Finding {
-                location,
+                location: location.clone(),
                 rejects: true,
                 states_code: true,
             })
             .collect();
-        contrl.assemble(
-            findings,
-            &Shape::of_recovered(recovered),
-            !recovered.is_complete(),
-            options,
-        );
+        contrl.assemble(findings, subject, !subject.complete, options);
         contrl.checked(options)
     }
 
@@ -1404,7 +1534,11 @@ impl Contrl {
         report: &ValidationReport,
         options: &ContrlOptions,
     ) -> Self {
-        let mut contrl = Self::base(&subject.interchange, Action::Acknowledged, options);
+        let mut contrl = Self::base(
+            &subject.interchange.header.address(),
+            Action::Acknowledged,
+            options,
+        );
 
         // Boundaries let a byte span be resolved to the deepest structure that
         // contains it: a message first, then the group around it.
@@ -1432,7 +1566,7 @@ impl Contrl {
             })
             .collect();
 
-        contrl.assemble(findings, &Shape::of_validated(subject), false, options);
+        contrl.assemble(findings, &ContrlSubject::validated(subject), false, options);
         contrl
     }
 
@@ -1443,7 +1577,7 @@ impl Contrl {
     fn assemble(
         &mut self,
         findings: Vec<Finding>,
-        shape: &Shape,
+        shape: &ContrlSubject,
         forced: bool,
         options: &ContrlOptions,
     ) {
@@ -1497,6 +1631,10 @@ impl Contrl {
             self.action = Action::Rejected;
             return;
         }
+        // Sorted by (message, group), stable: each message's and each group's
+        // findings are one contiguous run in their original order, so every
+        // lookup below is a binary search, not a scan (linear assembly).
+        lower.sort_by_key(Finding::key);
         self.findings = lower;
 
         let whole = options.rejection == RejectionScope::Interchange || unattributed;
@@ -1529,6 +1667,12 @@ impl Contrl {
         }
 
         let mut message_reports = message_reports;
+        let mut members: Vec<Vec<usize>> = vec![Vec::new(); shape.groups.len()];
+        for (m, message) in shape.messages.iter().enumerate() {
+            if let Some(list) = message.group.and_then(|g| members.get_mut(g)) {
+                list.push(m);
+            }
+        }
         let mut reports = Vec::new();
         for (index, name) in shape.groups.iter().enumerate() {
             let Some(name) = name else { continue };
@@ -1540,12 +1684,9 @@ impl Contrl {
             let messages: Vec<MessageReport> = if own_rejected {
                 Vec::new()
             } else {
-                shape
-                    .messages
+                members[index]
                     .iter()
-                    .enumerate()
-                    .filter(|(_, (_, group))| *group == Some(index))
-                    .filter_map(|(m, _)| message_reports[m].take())
+                    .filter_map(|&m| message_reports[m].take())
                     .filter(keep)
                     .collect()
             };
@@ -1579,15 +1720,11 @@ impl Contrl {
     ///
     /// A clean message needs none: the level above already acknowledged it, and
     /// §5.3.4 makes the redundant `UCM` pointless.
-    fn message_verdict(&self, index: usize, shape: &Shape) -> Option<MessageReport> {
+    fn message_verdict(&self, index: usize, shape: &ContrlSubject) -> Option<MessageReport> {
         let mut found = false;
         let mut rejected = false;
         let mut error = None;
-        for finding in self
-            .findings
-            .iter()
-            .filter(|f| f.message_index() == Some(index))
-        {
+        for finding in self.findings_of(index) {
             found = true;
             rejected |= finding.rejects;
             // A fault that no lower level may carry is reported on the UCM's
@@ -1601,7 +1738,7 @@ impl Contrl {
         }
         Some(MessageReport {
             index,
-            name: shape.messages[index].0.clone()?,
+            name: shape.messages[index].identity.clone()?,
             action: if rejected {
                 Action::Rejected
             } else {
@@ -1614,13 +1751,25 @@ impl Contrl {
     /// Whether group `index` has a fault of its own: whether it rejects, and
     /// the first one's code.
     fn group_verdict(&self, index: usize) -> Option<(bool, LevelError)> {
-        let mut faults = self
-            .findings
+        let mut faults = self.findings[self.run((usize::MAX, index))]
             .iter()
-            .filter(|f| f.level() == ReportingLevel::Group && f.location.group() == Some(index));
+            .filter(|f| f.level() == ReportingLevel::Group);
         let first = faults.next()?;
         let rejected = first.rejects || faults.any(|f| f.rejects);
         Some((rejected, LevelError::of(&first.location)))
+    }
+
+    /// The findings of message `index`.
+    fn findings_of(&self, index: usize) -> &[Finding] {
+        let start = self.findings.partition_point(|f| f.key().0 < index);
+        let end = self.findings.partition_point(|f| f.key().0 <= index);
+        &self.findings[start..end]
+    }
+
+    /// The range of findings whose key is `key`.
+    fn run(&self, key: (usize, usize)) -> std::ops::Range<usize> {
+        self.findings.partition_point(|f| f.key() < key)
+            ..self.findings.partition_point(|f| f.key() <= key)
     }
 
     /// Check every action code against the policy.
@@ -1694,7 +1843,9 @@ impl Contrl {
     /// The `UNH` message reference this `CONTRL` will carry.
     #[must_use]
     pub fn message_reference(&self) -> &str {
-        self.message_ref.as_deref().unwrap_or(&self.control_ref)
+        self.message_ref
+            .as_deref()
+            .unwrap_or(self.address.control_ref())
     }
 
     /// Render the message as segments, `UNH` through `UNT`.
@@ -1717,10 +1868,11 @@ impl Contrl {
         ));
 
         // UCI — interchange level.
+        let address = &self.address;
         let mut uci = vec![
-            OwnedElement::of(std::slice::from_ref(&self.control_ref)),
-            party(&self.sender, &self.sender_qualifier),
-            party(&self.recipient, &self.recipient_qualifier),
+            OwnedElement::of(&[address.control_ref().to_owned()]),
+            party(address.sender_id(), address.sender_qualifier()),
+            party(address.recipient_id(), address.recipient_qualifier()),
             OwnedElement::of(&[self.action.code()]),
         ];
         if let Some(error) = &self.interchange_error {
@@ -1734,9 +1886,9 @@ impl Contrl {
         }
         for group in &self.groups {
             let mut ucf = vec![
-                OwnedElement::of(std::slice::from_ref(&group.name.reference)),
-                party(&group.name.sender, &group.name.sender_qualifier),
-                party(&group.name.recipient, &group.name.recipient_qualifier),
+                OwnedElement::of(&[group.name.group_ref().to_owned()]),
+                party(group.name.sender_id(), group.name.sender_qualifier()),
+                party(group.name.recipient_id(), group.name.recipient_qualifier()),
                 OwnedElement::of(&[group.action.code()]),
             ];
             if let Some(error) = &group.error {
@@ -1762,16 +1914,16 @@ impl Contrl {
         // ISO 9735-4 identifies the message by copying DE 0062 and S009 —
         // including DE 0057 when the subject carries one.
         let mut s009 = vec![
-            name.message_type.clone(),
-            name.version.clone(),
-            name.release.clone(),
-            name.agency.clone(),
+            name.message_type().to_owned(),
+            name.version().to_owned(),
+            name.release().to_owned(),
+            name.controlling_agency().to_owned(),
         ];
-        if !name.association.is_empty() {
-            s009.push(name.association.clone());
+        if !name.association_code().is_empty() {
+            s009.push(name.association_code().to_owned());
         }
         let mut ucm = vec![
-            OwnedElement::of(std::slice::from_ref(&name.reference)),
+            OwnedElement::of(&[name.message_ref().to_owned()]),
             OwnedElement::of(&s009),
             OwnedElement::of(&[report.action.code()]),
         ];
@@ -1791,11 +1943,7 @@ impl Contrl {
         let mut out = Vec::new();
         let mut reported_positions: Vec<u32> = Vec::new();
 
-        for finding in self
-            .findings
-            .iter()
-            .filter(|f| f.message_index() == Some(message_index))
-        {
+        for finding in self.findings_of(message_index) {
             let level = finding.level();
             let Some(position) = finding.location.segment_position() else {
                 // Findings on the UCM itself; `message_report` placed them.
@@ -1927,10 +2075,13 @@ impl Contrl {
             vec![
                 Element::of(&[syntax_identifier, syntax_version]),
                 Element::of(&party_components(
-                    &self.recipient,
-                    &self.recipient_qualifier,
+                    self.address.recipient_id(),
+                    self.address.recipient_qualifier(),
                 )),
-                Element::of(&party_components(&self.sender, &self.sender_qualifier)),
+                Element::of(&party_components(
+                    self.address.sender_id(),
+                    self.address.sender_qualifier(),
+                )),
                 Element::of(&[date, time]),
                 Element::of(&[control_reference]),
             ],
@@ -2229,12 +2380,12 @@ mod tests {
         let owned = parse(raw);
         let validated = crate::validate_envelope(&owned).expect("valid subject");
 
-        let wire = Contrl::receipt(&validated.interchange)
+        let wire = Contrl::receipt(&validated.interchange.header.address())
             .to_edifact_string()
             .expect("render");
         assert!(wire.contains("UCI+IC1+S+R+8'"), "{wire}");
         assert_eq!(
-            Contrl::receipt(&validated.interchange).action(),
+            Contrl::receipt(&validated.interchange.header.address()).action(),
             Action::Received
         );
     }

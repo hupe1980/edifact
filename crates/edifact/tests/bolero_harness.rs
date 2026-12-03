@@ -2043,7 +2043,9 @@ UNH+M2+ORDERS:D:96A:UN'BGM+220+PO2'UNT+3+M2'UNZ+2+IC1'"
 
             let recovered = RecoveredInterchange::scan(&input, &RecoveryConfig::default());
             let fit = parties_fit(&input);
-            if let Ok(contrl) = Contrl::from_recovered(&recovered, &[], &options) {
+            if let Ok(contrl) = edifact::ContrlSubject::recovered(&recovered).and_then(|subject| {
+                Contrl::from_locations(&subject, &recovered.fault_locations(), &options)
+            }) {
                 check_contrl(&contrl, &policy, fit);
             }
 
@@ -2064,7 +2066,9 @@ UNH+M2+ORDERS:D:96A:UN'BGM+220+PO2'UNT+3+M2'UNZ+2+IC1'"
             if let Ok(contrl) = Contrl::from_report_with(&validated, &segments, &report, &options) {
                 check_contrl(&contrl, &policy, addressed);
             }
-            if let Ok(contrl) = Contrl::receipt_with(&validated.interchange, &options) {
+            if let Ok(contrl) =
+                Contrl::receipt_with(&validated.interchange.header.address(), &options)
+            {
                 check_contrl(&contrl, &policy, addressed);
             }
         },
@@ -2482,4 +2486,110 @@ fn fuzz_dtm_decode_round_trip() {
                 other.compare_assuming(&v, *offset).reverse()
             );
         });
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn fuzz_stored_contrl_inputs() {
+    // Any stored subject × any stored locations: decoding either refuses, or
+    // `from_locations` either refuses, or the CONTRL renders, reparses and
+    // counts its own segments. Never a panic (a forged `UCD` without its
+    // element used to reach the renderer).
+    use edifact::ContrlLocation;
+    use edifact::contrl::{Contrl, ContrlOptions, ContrlSubject};
+
+    const LEVELS: [&str; 5] = ["Interchange", "Group", "Message", "Segment", "DataElement"];
+    const CODES: [&str; 6] = [
+        "InvalidValue",
+        "UnknownSender",
+        "ControlCountMismatch",
+        "TooManyGroupRepetitions",
+        "Unspecified",
+        "DataElementTooLong",
+    ];
+    const SERVICE: [&str; 8] = ["", "UNA", "UNB", "UNZ", "UNG", "UNE", "UNH", "UNT"];
+    let opt = |v: u8| -> serde_json::Value {
+        if v == 0 {
+            serde_json::Value::Null
+        } else {
+            (u32::from(v) % 5).into()
+        }
+    };
+
+    type Location = (u8, u8, u8, u8, u8, u8, u8, u8);
+    type Case = (u8, bool, bool, Vec<Location>);
+
+    check!().with_type::<Case>().cloned().for_each(
+        |(messages, grouped, complete, locations): Case| {
+            let groups = if grouped { 2 } else { 0 };
+            let messages: Vec<_> = (0..messages % 6)
+                .map(|m| {
+                    serde_json::json!({
+                        "identity": if m == 3 { serde_json::Value::Null } else { serde_json::json!({
+                            "message_ref": m.to_string(), "message_type": "ORDERS", "version": "D",
+                            "release": "96A", "controlling_agency": "UN", "association_code": ""
+                        })},
+                        "group": if grouped { serde_json::json!(m % 3) } else { serde_json::Value::Null },
+                    })
+                })
+                .collect();
+            let group = serde_json::json!({
+                "group_ref": "G1", "sender_id": "S", "sender_qualifier": "",
+                "recipient_id": "R", "recipient_qualifier": ""
+            });
+            let subject = serde_json::json!({
+                "address": {
+                    "syntax_identifier": "UNOC", "syntax_version": "3", "sender_id": "S",
+                    "sender_qualifier": "", "recipient_id": "R", "recipient_qualifier": "",
+                    "control_ref": "IC1"
+                },
+                "messages": messages,
+                "groups": vec![group; groups],
+                "complete": complete,
+            });
+            let locations: Vec<_> = locations
+                .iter()
+                .take(8)
+                .map(|&(level, group, message, segment, service, element, component, code)| {
+                    let service = SERVICE[usize::from(service) % SERVICE.len()];
+                    serde_json::json!({
+                        "level": LEVELS[usize::from(level) % LEVELS.len()],
+                        "group": opt(group),
+                        "message": opt(message),
+                        "segment_position": opt(segment),
+                        "service_segment": if service.is_empty() { serde_json::Value::Null } else { service.into() },
+                        "element_position": opt(element),
+                        "component_position": opt(component),
+                        "error": CODES[usize::from(code) % CODES.len()],
+                        "exact": true,
+                    })
+                })
+                .collect();
+
+            let Ok(subject) = serde_json::from_value::<ContrlSubject>(subject) else {
+                return;
+            };
+            let locations: Vec<ContrlLocation> = locations
+                .into_iter()
+                .filter_map(|l| serde_json::from_value(l).ok())
+                .collect();
+            let Ok(contrl) = Contrl::from_locations(&subject, &locations, &ContrlOptions::default())
+            else {
+                return;
+            };
+            let bytes = contrl
+                .with_message_reference("ACK1")
+                .to_bytes()
+                .expect("a built CONTRL renders");
+            let segments: Vec<_> = from_bytes(&bytes)
+                .collect::<Result<Vec<_>, _>>()
+                .expect("a built CONTRL reparses");
+            let unt = segments.last().expect("UNT");
+            assert_eq!(unt.tag(), "UNT");
+            assert_eq!(
+                unt.component_str(0, 0),
+                Some(segments.len().to_string().as_str())
+            );
+        },
+    );
 }

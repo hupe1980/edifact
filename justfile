@@ -271,7 +271,7 @@ release-check: publish-check versions-match semver-check
 
 # The `fuzz-smoke` CI job: bolero targets in release, with a long random sweep.
 fuzz ITERATIONS="50000":
-    BOLERO_RANDOM_ITERATIONS="{{ ITERATIONS }}" cargo test -p edifact --release --features dtm --test bolero_harness {{ locked }}
+    BOLERO_RANDOM_ITERATIONS="{{ ITERATIONS }}" cargo test -p edifact --release --features dtm,serde --test bolero_harness {{ locked }}
 
 # The slice and reader paths agree on every input: the bolero parity targets
 # at CI depth, then the exhaustive sweep over short inputs (release: length <= 5).

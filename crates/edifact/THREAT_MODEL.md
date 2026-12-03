@@ -8,7 +8,7 @@ suspected vulnerability privately as described in
 
 ## Release status
 
-This describes `edifact` 0.20.0. Every status was checked against the code
+This describes `edifact` 0.21.0. Every status was checked against the code
 and its tests. The per-feature models behind this summary were built with
 [ThreatSpec](https://github.com/hupe1980/spec-kit-threatspec) (STRIDE).
 
@@ -34,6 +34,9 @@ implemented.
   references) that reaches the writer and may contain EDIFACT service
   characters. This data comes from the caller's own users, not from the
   caller itself.
+- **Tampered stored inputs**: a `CONTRL` subject or fault locations the
+  caller stored (feature `serde`) and loads later, possibly altered or
+  corrupted in between.
 
 ## Assets
 
@@ -130,6 +133,7 @@ Ids are stable and never reused. The fields are:
 | E-14 | Algorithmic complexity in group resolution | Deep or wide segment-group trees, or many sibling groups, make placement quadratic or worse. Ordered resolution and direct indexing are linear in the segment count. In-crate tests count the placement steps (`group::tests::placement_work_is_linear`: at most 2.2× the work when the sibling groups double) and refuse invalid schemas (`group::tests::invalid_group_schemas_are_refused`). | medium | mitigate | mitigated | bolero_harness.rs::fuzz_group_ordered_invariants, ::fuzz_group_open_matches_legacy_reference; benchmark group `grouping` (baseline) |
 | E-15 | Supply chain and release | A compromised dependency or release pipeline ships altered code, or a release breaks the API unannounced. There are three required dependencies, `cargo deny` runs in CI, and crates.io releases go through Trusted Publishing (no registry token). CI dry-run publishes both crates, checks each package for README and licence texts, and runs cargo-semver-checks against the last release (read-only token, SHA-pinned installer). | medium | mitigate | partial | CI jobs `release-check` (`scripts/package-contents-check.sh`) and `semver` (`.github/workflows/ci.yml`); `deny.toml` |
 | E-16 | Date/time misreading | A `DTM` value is half-accepted (wrong width, non-ASCII digit, hour 24 with minutes, zone `+15` or `+0530`, count `01`, hyphenated period) or panics the decoder, or a comparison the codec cannot decide (floating vs zoned within 28 h, inverted period, count, a `104` week against a date) is read as ordered. Feature `dtm` decodes only exact layouts, formats every accepted value back byte for byte, uses no implicit offset, and returns `Indeterminate` for every undecided relation; `DtmValidator` reports a value it could not check because its code is unsupported. | medium | mitigate, harness | mitigated | dtm_codec.rs::invalid_values_are_typed_errors_with_position, ::non_ascii_at_every_width_is_refused_without_panic, ::round_trip_every_code; dtm_compare.rs::deny_by_default_rejects_every_undecided_pair, ::range_edge_relations, ::range_edges_do_not_panic_at_any_offset, ::code_104_compares_only_with_104; dtm_validator.rs::unsupported_code_is_a_warning_on_the_code; bolero_harness.rs::fuzz_dtm_decode_round_trip |
+| E-17 | Forged stored acknowledgement input | A stored `ContrlSubject` or `ContrlLocation` is altered so that it breaks the type's rules (a `UCD` without its element, a code Annex A forbids at the level, a message or group its subject does not list) and the `CONTRL` panics or names the wrong message. Every constructor and every `serde` decoding checks the same invariants (`E073`); `Contrl::from_locations` refuses a location its subject cannot name; values are release-escaped and `UNT` is counted; assembly is linear in messages plus locations. | medium | mitigate | mitigated | contrl_deferred.rs::stored::a_forged_location_is_refused_not_rendered, ::stored::stored_values_are_checked_again, ::stored::a_stored_location_naming_another_group_is_refused, ::stored::deferred_bytes_equal_live_bytes, ::from_locations_refuses_a_message_the_subject_does_not_list, ::locations_refuse_what_breaks_their_invariants, ::echoed_values_are_released_and_unt_counts_segments, ::assembly_is_linear_in_messages_and_locations, ::the_error_text_stays_one_line; bolero_harness.rs::fuzz_stored_contrl_inputs |
 
 ### Harness responsibilities
 

@@ -1,11 +1,11 @@
 +++
 title = "Error Reference"
-description = "Every EdifactError variant with its stable code E001-E061 and E066-E072, the fields it carries, when it fires, and how to fix it."
+description = "Every EdifactError variant with its stable code E001-E061 and E066-E073, the fields it carries, when it fires, and how to fix it."
 weight = 110
 +++
 
 Every error is an `EdifactError` variant with a stable, semver-protected code
-(`E001`–`E061`, `E066`–`E072`) from `err.stable_code()`. The enum is
+(`E001`–`E061`, `E066`–`E073`) from `err.stable_code()`. The enum is
 `#[non_exhaustive]`.
 
 ## Where an error points
@@ -90,6 +90,7 @@ its start.
 | E070 | `TooManyGroupOccurrences` | `GroupResolution::findings`, `PlacementValidator` | `span` |
 | E071 | `InvalidGroupSchema` | `GroupDefBuilder::build`, `GroupSchema::{new, ordered}` | — |
 | E072 | `WriterPoisoned` | `Writer`, `MessageWriter`, `WriterEmitter` | — |
+| E073 | `InvalidContrlInput` | `InterchangeAddress`, `MessageIdentity`, `GroupIdentity`, `ContrlLocation`, `ContrlSubject`, `Contrl::from_locations` | — |
 
 ---
 
@@ -1189,7 +1190,7 @@ CONTRL UCI action code 8 is not permitted by the action policy
 ```
 
 **When**: A `CONTRL` built with `ContrlOptions` (`receipt_with`,
-`acknowledgement_with`, `from_report_with`, `from_recovered`) would carry a
+`acknowledgement_with`, `from_report_with`, `from_locations`) would carry a
 DE 0083 action code on `UCI`, `UCF` or `UCM` that the configured `ActionPolicy`
 does not admit — a receipt (`8`) under a policy admitting only `7` and `4`, or a
 warning-only `UCM` (`7`) under one admitting only `4`.
@@ -1331,6 +1332,35 @@ Refusals — `E006`, `E024`, `E037`, `E041` and every `begin_interchange`/`end_i
 **Fix**: The output is incomplete; do not send it. Start a new `Writer`.
 `Writer::into_inner` (or `WriterEmitter::into_inner`) returns the sink with the
 partial bytes for inspection. Close every message with `MessageWriter::finish()`.
+
+---
+
+### E073 — `InvalidContrlInput`
+
+```text
+CONTRL input location "UCD message 0 segment 2 code 23": ISO 9735-4 Annex A does not permit this code at this level
+```
+
+**When**: A `CONTRL` input breaks its rules — when built or when decoded with
+`serde`:
+
+- `InterchangeAddress::new`, `MessageIdentity::new`, `GroupIdentity::new`: a
+  value empty or longer than ISO 9735-2 allows (DE 0004/0010 `an..35`, 0007
+  `an..4`, 0020/0048/0062 `an..14`, 0065 `an..6`, 0052/0054/0051 `an..3`,
+  0057 `an..6`). Decoding refuses an empty sender, recipient or reference.
+- `ContrlLocation::{uci, ucf, ucm, ucs, ucd}` and `with_*`: a code Annex A
+  forbids at the level, a position of 0, a component without an element, a
+  service segment not reported at the level.
+- `ContrlSubject`: messages both inside and outside groups, or a message
+  naming a group the subject does not list.
+- `Contrl::from_locations`: a location naming a message or group its subject
+  does not list, or a group its message is not in.
+
+**Fields**: `data_element: &'static str` (`0020`, …, `location`, `subject`),
+`value: String`, `reason: &'static str`.
+
+**Fix**: Build inputs from the subject's own values and give each fault the
+level Annex A permits for its code. Nothing is rendered.
 
 ---
 

@@ -46,10 +46,17 @@ use crate::{EdifactError, ServiceStringAdvice};
 ///   [`component_position`](Self::component_position) are the S011 of that
 ///   level (the erroneous element inside the service segment).
 ///
-/// Built by [`RecoveredInterchange::locate`][crate::recover::RecoveredInterchange::locate]
-/// and [`RecoveredInterchange::fault_locations`][crate::recover::RecoveredInterchange::fault_locations];
-/// [`Contrl::from_report`][super::Contrl::from_report] places its findings
-/// through the same mapping.
+/// Read by [`RecoveredInterchange::locate`][crate::recover::RecoveredInterchange::locate]
+/// and [`RecoveredInterchange::fault_locations`][crate::recover::RecoveredInterchange::fault_locations]
+/// ([`Contrl::from_report`][super::Contrl::from_report] places its findings
+/// through the same mapping), or built for faults found elsewhere with
+/// [`uci`](Self::uci), [`ucf`](Self::ucf), [`ucm`](Self::ucm),
+/// [`ucs`](Self::ucs) and [`ucd`](Self::ucd), refined by
+/// [`with_service_segment`](Self::with_service_segment),
+/// [`with_element`](Self::with_element) and
+/// [`with_component`](Self::with_component). Every constructor and, with the
+/// `serde` feature, every decoding checks the invariants and refuses with
+/// [`EdifactError::InvalidContrlInput`].
 ///
 /// # Example
 ///
@@ -72,6 +79,7 @@ use crate::{EdifactError, ServiceStringAdvice};
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "ContrlLocationData"))]
 pub struct ContrlLocation {
     level: ReportingLevel,
     group: Option<usize>,
@@ -85,6 +93,228 @@ pub struct ContrlLocation {
 }
 
 impl ContrlLocation {
+    /// A fault in the interchange as a whole — a `UCI` with DE 0085.
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] when Annex A forbids `error` on `UCI`.
+    pub fn uci(error: SyntaxError) -> Result<Self, EdifactError> {
+        Self::built(ReportingLevel::Interchange, None, None, None, None, error)
+    }
+
+    /// A fault in group `group` (index in document order) — a `UCF`.
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] when Annex A forbids `error` on `UCF`.
+    pub fn ucf(group: usize, error: SyntaxError) -> Result<Self, EdifactError> {
+        Self::built(ReportingLevel::Group, Some(group), None, None, None, error)
+    }
+
+    /// A fault in message `message` as a whole — a `UCM` with DE 0085.
+    ///
+    /// `message` indexes the messages of the
+    /// [`ContrlSubject`][super::ContrlSubject] the location is reported against.
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] when Annex A forbids `error` on `UCM`.
+    pub fn ucm(message: usize, error: SyntaxError) -> Result<Self, EdifactError> {
+        Self::built(
+            ReportingLevel::Message,
+            None,
+            Some(message),
+            None,
+            None,
+            error,
+        )
+    }
+
+    /// A fault in segment `position` (DE 0096, `UNH` = 1) of message
+    /// `message` — a `UCS` with DE 0085.
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] when `position` is 0 or Annex A
+    /// forbids `error` on `UCS`.
+    pub fn ucs(message: usize, position: u32, error: SyntaxError) -> Result<Self, EdifactError> {
+        Self::built(
+            ReportingLevel::Segment,
+            None,
+            Some(message),
+            Some(position),
+            None,
+            error,
+        )
+    }
+
+    /// A fault in data element `element` (DE 0098, the tag = 1) of segment
+    /// `position` of message `message` — a `UCS` and its `UCD`.
+    ///
+    /// ```
+    /// use edifact::contrl::{ContrlLocation, ReportingLevel, SyntaxError};
+    ///
+    /// let at = ContrlLocation::ucd(0, 2, 1, SyntaxError::InvalidValue)?;
+    /// assert_eq!(at.level(), ReportingLevel::DataElement);
+    /// // Annex A: "unknown interchange sender" belongs on the UCI only.
+    /// assert!(ContrlLocation::ucd(0, 2, 1, SyntaxError::UnknownSender).is_err());
+    /// # Ok::<(), edifact::EdifactError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] when a position is 0 or Annex A
+    /// forbids `error` on `UCD`.
+    pub fn ucd(
+        message: usize,
+        position: u32,
+        element: u32,
+        error: SyntaxError,
+    ) -> Result<Self, EdifactError> {
+        Self::built(
+            ReportingLevel::DataElement,
+            None,
+            Some(message),
+            Some(position),
+            Some(element),
+            error,
+        )
+    }
+
+    /// Name the service segment at fault (DE 0135 / DE 0013): `UNA`, `UNB` or
+    /// `UNZ` on `UCI`, `UNG` or `UNE` on `UCF`, `UNH` or `UNT` on `UCM`.
+    ///
+    /// ```
+    /// use edifact::contrl::{ContrlLocation, SyntaxError};
+    ///
+    /// // UCM+…+4+29+UNT: the UNT count is wrong.
+    /// let at = ContrlLocation::ucm(0, SyntaxError::ControlCountMismatch)?
+    ///     .with_service_segment("UNT")?;
+    /// assert_eq!(at.service_segment(), Some("UNT"));
+    /// # Ok::<(), edifact::EdifactError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] when `tag` is not one of the
+    /// level's service segments.
+    pub fn with_service_segment(mut self, tag: &str) -> Result<Self, EdifactError> {
+        self.service_segment = ServiceSegment::ALL.into_iter().find(|s| s.tag() == tag);
+        if self.service_segment.is_none() {
+            return Err(invalid(tag, "is not a service segment"));
+        }
+        self.checked()
+    }
+
+    /// Set S011 DE 0098 — the erroneous element of the named service segment.
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] when no service segment is named
+    /// or `element` is 0.
+    pub fn with_element(mut self, element: u32) -> Result<Self, EdifactError> {
+        if self.service_segment.is_none() {
+            return Err(invalid(
+                &self.to_string(),
+                "names no service segment; use ucd for a data element",
+            ));
+        }
+        self.element_position = Some(element);
+        self.checked()
+    }
+
+    /// Set DE 0104 — the component inside the element, first = 1.
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] when no element is set or
+    /// `component` is 0.
+    pub fn with_component(mut self, component: u32) -> Result<Self, EdifactError> {
+        self.component_position = Some(component);
+        self.checked()
+    }
+
+    fn built(
+        level: ReportingLevel,
+        group: Option<usize>,
+        message: Option<usize>,
+        segment_position: Option<u32>,
+        element_position: Option<u32>,
+        error: SyntaxError,
+    ) -> Result<Self, EdifactError> {
+        Self {
+            level,
+            group,
+            message,
+            segment_position,
+            service_segment: None,
+            element_position,
+            component_position: None,
+            error,
+            exact: true,
+        }
+        .checked()
+    }
+
+    /// `self` if it keeps every invariant of the type.
+    fn checked(self) -> Result<Self, EdifactError> {
+        match self.violation() {
+            Some(reason) => Err(invalid(&self.to_string(), reason)),
+            None => Ok(self),
+        }
+    }
+
+    /// The first invariant `self` breaks.
+    pub(crate) fn violation(&self) -> Option<&'static str> {
+        use ReportingLevel as L;
+        let level = self.level;
+        if !self.error.permitted_at(level) {
+            return Some("ISO 9735-4 Annex A does not permit this code at this level");
+        }
+        if [
+            self.segment_position,
+            self.element_position,
+            self.component_position,
+        ]
+        .contains(&Some(0))
+        {
+            return Some("positions count from 1");
+        }
+        if self.component_position.is_some() && self.element_position.is_none() {
+            return Some("a component position needs an element position");
+        }
+        let service_ok = match (level, self.service_segment) {
+            (_, None) => true,
+            (L::Interchange, Some(s)) => matches!(
+                s,
+                ServiceSegment::Una | ServiceSegment::Unb | ServiceSegment::Unz
+            ),
+            (L::Group, Some(s)) => matches!(s, ServiceSegment::Ung | ServiceSegment::Une),
+            (L::Message, Some(s)) => matches!(s, ServiceSegment::Unh | ServiceSegment::Unt),
+            _ => false,
+        };
+        if !service_ok {
+            return Some("this service segment is not reported at this level");
+        }
+        let in_message = self.message.is_some();
+        let segment = self.segment_position.is_some();
+        let element = self.element_position.is_some();
+        let shape_ok = match level {
+            L::Interchange => self.group.is_none() && !in_message && !segment,
+            L::Group => self.group.is_some() && !in_message && !segment,
+            L::Message => in_message && !segment,
+            L::Segment => in_message && segment && !element,
+            L::DataElement => in_message && segment && element,
+        };
+        if !shape_ok {
+            return Some("the indices and positions do not fit the level");
+        }
+        if element && level != L::DataElement && self.service_segment.is_none() {
+            return Some("an element position above UCD needs a service segment");
+        }
+        None
+    }
+
     /// The reporting level that carries the fault.
     #[must_use]
     pub const fn level(&self) -> ReportingLevel {
@@ -182,6 +412,49 @@ impl std::fmt::Display for ContrlLocation {
             }
         }
         write!(f, " code {}", self.error.code())
+    }
+}
+
+fn invalid(value: &str, reason: &'static str) -> EdifactError {
+    EdifactError::InvalidContrlInput {
+        data_element: "location",
+        value: value.to_owned(),
+        reason,
+    }
+}
+
+/// The wire form of [`ContrlLocation`], checked on the way in.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+struct ContrlLocationData {
+    level: ReportingLevel,
+    group: Option<usize>,
+    message: Option<usize>,
+    segment_position: Option<u32>,
+    service_segment: Option<ServiceSegment>,
+    element_position: Option<u32>,
+    component_position: Option<u32>,
+    error: SyntaxError,
+    exact: bool,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<ContrlLocationData> for ContrlLocation {
+    type Error = EdifactError;
+
+    fn try_from(data: ContrlLocationData) -> Result<Self, EdifactError> {
+        Self {
+            level: data.level,
+            group: data.group,
+            message: data.message,
+            segment_position: data.segment_position,
+            service_segment: data.service_segment,
+            element_position: data.element_position,
+            component_position: data.component_position,
+            error: data.error,
+            exact: data.exact,
+        }
+        .checked()
     }
 }
 
@@ -454,6 +727,7 @@ pub(crate) fn detail_of(error: &EdifactError) -> Option<Detail<'_>> {
         // Caller configuration of a `CONTRL`, not a fault of the subject.
         | E::ActionNotPermitted { .. }
         | E::InvalidContrlIdentifier { .. }
+        | E::InvalidContrlInput { .. }
         // A malformed group schema is caller configuration as well.
         | E::InvalidGroupSchema { .. }
         // A writer-side failure of the caller's own output.
@@ -538,6 +812,12 @@ impl<'t> Target<'t> {
 /// | `E043` | `UCM`, service segment `UNH` | `13` (the body segments are missing) |
 /// | `E058` | `UCI`, no service segment | `33` (the trailing data is no part of the interchange) |
 pub(crate) fn place(target: Target<'_>, code: SyntaxError, stable: Option<&str>) -> ContrlLocation {
+    let location = place_unchecked(target, code, stable);
+    debug_assert_eq!(location.violation(), None, "{location}");
+    location
+}
+
+fn place_unchecked(target: Target<'_>, code: SyntaxError, stable: Option<&str>) -> ContrlLocation {
     let exact = target.exact;
     let base = move || ContrlLocation {
         level: ReportingLevel::Interchange,

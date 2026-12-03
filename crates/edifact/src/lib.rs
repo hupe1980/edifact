@@ -218,8 +218,8 @@ pub mod ser;
 // ── flat re-exports: core ─────────────────────────────────────────────────────
 pub use charset::{Charset, DecodingReader, decode_interchange, decode_reader, sniff_charset};
 pub use contrl::{
-    Action, ActionPolicy, Contrl, ContrlIdentifier, ContrlLocation, ContrlOptions, RejectionScope,
-    ReportingLevel, SyntaxError,
+    Action, ActionPolicy, Contrl, ContrlIdentifier, ContrlLocation, ContrlOptions, ContrlSubject,
+    RejectionScope, ReportingLevel, SyntaxError,
 };
 #[cfg(feature = "dtm")]
 #[cfg_attr(docsrs, doc(cfg(feature = "dtm")))]
@@ -240,7 +240,9 @@ pub use parser::{
     OwnedSegmentStream, Parser, ReaderConfig, from_bufread, from_bufread_with_config,
     from_reader_with_config,
 };
-pub use recover::{RecoveredInterchange, RecoveryConfig};
+pub use recover::{
+    GroupIdentity, InterchangeAddress, MessageIdentity, RecoveredInterchange, RecoveryConfig,
+};
 pub use report::severity_for_error;
 pub use report::{
     FindingKind, GroupPath, GroupStep, ValidationIssue, ValidationReport, ValidationSeverity,

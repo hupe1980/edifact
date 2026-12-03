@@ -693,9 +693,15 @@ fn raw_component(
 /// resolved. Present only when the sender (DE 0004), recipient (DE 0010) and
 /// control reference (DE 0020) are all readable: without them no `CONTRL` can be
 /// addressed, and a plausible but invented header is worse than none.
+///
+/// Build one with [`new`](Self::new) or [`InterchangeHeader::address`][crate::InterchangeHeader::address];
+/// a [`RecoveredInterchange`] reads one with [`address`](RecoveredInterchange::address).
+/// With the `serde` feature it round-trips, and decoding refuses an empty
+/// sender, recipient or control reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "InterchangeAddressData"))]
 pub struct InterchangeAddress {
     syntax_identifier: String,
     syntax_version: String,
@@ -707,6 +713,68 @@ pub struct InterchangeAddress {
 }
 
 impl InterchangeAddress {
+    /// The address of an interchange, checked against ISO 9735-2: sender and
+    /// recipient ids (DE 0004/0010) `an..35`, their qualifiers (DE 0007)
+    /// `an..4`, the control reference (DE 0020) `an..14`, none empty.
+    ///
+    /// ```
+    /// use edifact::{Charset, InterchangeAddress, Party, SyntaxVersion};
+    ///
+    /// let address = InterchangeAddress::new(
+    ///     Charset::UnoC,
+    ///     SyntaxVersion::V3,
+    ///     Party::new("4012345000023").with_qualifier("500"),
+    ///     Party::new("9900357000004").with_qualifier("500"),
+    ///     "IC9",
+    /// )?;
+    /// assert_eq!(address.sender_qualifier(), "500");
+    /// assert!(InterchangeAddress::new(
+    ///     Charset::UnoC, SyntaxVersion::V3, Party::new(""), Party::new("R"), "IC9",
+    /// ).is_err());
+    /// # Ok::<(), edifact::EdifactError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] naming the data element.
+    pub fn new(
+        charset: crate::Charset,
+        syntax_version: crate::SyntaxVersion,
+        sender: crate::Party,
+        recipient: crate::Party,
+        control_ref: impl Into<String>,
+    ) -> Result<Self, EdifactError> {
+        let address = Self {
+            syntax_identifier: charset.syntax_identifier().to_owned(),
+            syntax_version: syntax_version.number().to_string(),
+            sender_id: sender.id,
+            sender_qualifier: sender.qualifier.unwrap_or_default(),
+            recipient_id: recipient.id,
+            recipient_qualifier: recipient.qualifier.unwrap_or_default(),
+            control_ref: control_ref.into(),
+        };
+        check("0004", &address.sender_id, 35)?;
+        check_optional("0007", &address.sender_qualifier, 4)?;
+        check("0010", &address.recipient_id, 35)?;
+        check_optional("0007", &address.recipient_qualifier, 4)?;
+        check("0020", &address.control_ref, 14)?;
+        Ok(address)
+    }
+
+    /// The address of a parsed or built header, unchecked: a header carries
+    /// what the partner sent.
+    pub(crate) fn of_header(header: &crate::InterchangeHeader) -> Self {
+        Self {
+            syntax_identifier: header.charset.syntax_identifier().to_owned(),
+            syntax_version: header.syntax_version.number().to_string(),
+            sender_id: header.sender.id.clone(),
+            sender_qualifier: header.sender.qualifier.clone().unwrap_or_default(),
+            recipient_id: header.recipient.id.clone(),
+            recipient_qualifier: header.recipient.qualifier.clone().unwrap_or_default(),
+            control_ref: header.control_ref.clone(),
+        }
+    }
+
     /// `UNB` S001 DE 0001, e.g. `UNOC`; empty when unreadable.
     #[must_use]
     pub fn syntax_identifier(&self) -> &str {
@@ -755,9 +823,14 @@ impl InterchangeAddress {
 /// Read from the message's `UNH`, parsed or faulted, release characters
 /// resolved. Owned (unlike [`MessageIdentifier`][crate::MessageIdentifier])
 /// because a faulted `UNH` has no parsed values to borrow.
+///
+/// Build one with [`new`](Self::new) or from a parsed
+/// [`MessageEnvelope`][crate::MessageEnvelope]. With the `serde` feature it
+/// round-trips, and decoding refuses an empty reference or type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "MessageIdentityData"))]
 pub struct MessageIdentity {
     message_ref: String,
     message_type: String,
@@ -768,6 +841,56 @@ pub struct MessageIdentity {
 }
 
 impl MessageIdentity {
+    /// A message identity, checked against ISO 9735-2: reference (DE 0062)
+    /// `an..14`, type (DE 0065) `an..6`, version (DE 0052), release (DE 0054)
+    /// and agency (DE 0051) `an..3`, none empty.
+    ///
+    /// ```
+    /// use edifact::MessageIdentity;
+    ///
+    /// let id = MessageIdentity::new("2", "UTILMD", "D", "11A", "UN")?.with_association_code("S2.1")?;
+    /// assert_eq!(id.association_code(), "S2.1");
+    /// # Ok::<(), edifact::EdifactError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] naming the data element.
+    pub fn new(
+        message_ref: impl Into<String>,
+        message_type: impl Into<String>,
+        version: impl Into<String>,
+        release: impl Into<String>,
+        controlling_agency: impl Into<String>,
+    ) -> Result<Self, EdifactError> {
+        let identity = Self {
+            message_ref: message_ref.into(),
+            message_type: message_type.into(),
+            version: version.into(),
+            release: release.into(),
+            controlling_agency: controlling_agency.into(),
+            association_code: String::new(),
+        };
+        check("0062", &identity.message_ref, 14)?;
+        check("0065", &identity.message_type, 6)?;
+        check("0052", &identity.version, 3)?;
+        check("0054", &identity.release, 3)?;
+        check("0051", &identity.controlling_agency, 3)?;
+        Ok(identity)
+    }
+
+    /// Set the association assigned code (DE 0057, `an..6`), e.g. `S2.1`.
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] when `code` is empty or longer than 6.
+    pub fn with_association_code(mut self, code: impl Into<String>) -> Result<Self, EdifactError> {
+        let code = code.into();
+        check("0057", &code, 6)?;
+        self.association_code = code;
+        Ok(self)
+    }
+
     /// `UNH` DE 0062 — the message reference number.
     #[must_use]
     pub fn message_ref(&self) -> &str {
@@ -802,6 +925,236 @@ impl MessageIdentity {
     #[must_use]
     pub fn association_code(&self) -> &str {
         &self.association_code
+    }
+}
+
+impl From<&crate::MessageEnvelope> for MessageIdentity {
+    fn from(message: &crate::MessageEnvelope) -> Self {
+        Self {
+            message_ref: message.message_ref.clone(),
+            message_type: message.message_type.clone(),
+            version: message.version.clone(),
+            release: message.release.clone(),
+            controlling_agency: message.controlling_agency.clone(),
+            association_code: message.association_code.clone(),
+        }
+    }
+}
+
+/// The identity of a subject group — what a `UCF` names it by: `UNG` DE 0048,
+/// S006 and S007 with their qualifiers.
+///
+/// Build one with [`new`](Self::new) or from a parsed
+/// [`FunctionalGroupEnvelope`][crate::FunctionalGroupEnvelope]. With the
+/// `serde` feature it round-trips, and decoding refuses an empty reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "GroupIdentityData"))]
+pub struct GroupIdentity {
+    group_ref: String,
+    sender_id: String,
+    sender_qualifier: String,
+    recipient_id: String,
+    recipient_qualifier: String,
+}
+
+impl GroupIdentity {
+    /// A group identity, checked against ISO 9735-2: reference (DE 0048)
+    /// `an..14`, sender and recipient (DE 0040/0044) `an..35`, qualifiers
+    /// (DE 0007) `an..4`, none empty.
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] naming the data element.
+    pub fn new(
+        group_ref: impl Into<String>,
+        sender: crate::Party,
+        recipient: crate::Party,
+    ) -> Result<Self, EdifactError> {
+        let identity = Self {
+            group_ref: group_ref.into(),
+            sender_id: sender.id,
+            sender_qualifier: sender.qualifier.unwrap_or_default(),
+            recipient_id: recipient.id,
+            recipient_qualifier: recipient.qualifier.unwrap_or_default(),
+        };
+        check("0048", &identity.group_ref, 14)?;
+        check("0040", &identity.sender_id, 35)?;
+        check_optional("0007", &identity.sender_qualifier, 4)?;
+        check("0044", &identity.recipient_id, 35)?;
+        check_optional("0007", &identity.recipient_qualifier, 4)?;
+        Ok(identity)
+    }
+
+    /// `UNG` DE 0048 — the group reference number.
+    #[must_use]
+    pub fn group_ref(&self) -> &str {
+        &self.group_ref
+    }
+
+    /// `UNG` S006 DE 0040 — the application sender; empty when unreadable.
+    #[must_use]
+    pub fn sender_id(&self) -> &str {
+        &self.sender_id
+    }
+
+    /// `UNG` S006 DE 0007; empty when absent.
+    #[must_use]
+    pub fn sender_qualifier(&self) -> &str {
+        &self.sender_qualifier
+    }
+
+    /// `UNG` S007 DE 0044 — the application recipient; empty when unreadable.
+    #[must_use]
+    pub fn recipient_id(&self) -> &str {
+        &self.recipient_id
+    }
+
+    /// `UNG` S007 DE 0007; empty when absent.
+    #[must_use]
+    pub fn recipient_qualifier(&self) -> &str {
+        &self.recipient_qualifier
+    }
+}
+
+impl From<&crate::FunctionalGroupEnvelope> for GroupIdentity {
+    fn from(group: &crate::FunctionalGroupEnvelope) -> Self {
+        Self {
+            group_ref: group.group_ref.clone(),
+            sender_id: group.app_sender.clone(),
+            sender_qualifier: group.app_sender_qualifier.clone(),
+            recipient_id: group.app_recipient.clone(),
+            recipient_qualifier: group.app_recipient_qualifier.clone(),
+        }
+    }
+}
+
+/// Refuse an empty `value` or one longer than `max` characters.
+fn check(data_element: &'static str, value: &str, max: usize) -> Result<(), EdifactError> {
+    if value.is_empty() {
+        return Err(invalid(data_element, value, "must not be empty"));
+    }
+    check_optional(data_element, value, max)
+}
+
+/// Refuse a `value` longer than `max` characters.
+fn check_optional(data_element: &'static str, value: &str, max: usize) -> Result<(), EdifactError> {
+    if value.chars().count() > max {
+        return Err(invalid(
+            data_element,
+            value,
+            "is longer than ISO 9735-2 allows",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse an empty `value` (decoding: what every scan guarantees).
+#[cfg(feature = "serde")]
+fn present(data_element: &'static str, value: &str) -> Result<(), EdifactError> {
+    if value.is_empty() {
+        Err(invalid(data_element, value, "must not be empty"))
+    } else {
+        Ok(())
+    }
+}
+
+fn invalid(data_element: &'static str, value: &str, reason: &'static str) -> EdifactError {
+    EdifactError::InvalidContrlInput {
+        data_element,
+        value: value.to_owned(),
+        reason,
+    }
+}
+
+/// The wire form of [`InterchangeAddress`], checked on the way in.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+struct InterchangeAddressData {
+    syntax_identifier: String,
+    syntax_version: String,
+    sender_id: String,
+    sender_qualifier: String,
+    recipient_id: String,
+    recipient_qualifier: String,
+    control_ref: String,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<InterchangeAddressData> for InterchangeAddress {
+    type Error = EdifactError;
+
+    fn try_from(data: InterchangeAddressData) -> Result<Self, EdifactError> {
+        present("0004", &data.sender_id)?;
+        present("0010", &data.recipient_id)?;
+        present("0020", &data.control_ref)?;
+        Ok(Self {
+            syntax_identifier: data.syntax_identifier,
+            syntax_version: data.syntax_version,
+            sender_id: data.sender_id,
+            sender_qualifier: data.sender_qualifier,
+            recipient_id: data.recipient_id,
+            recipient_qualifier: data.recipient_qualifier,
+            control_ref: data.control_ref,
+        })
+    }
+}
+
+/// The wire form of [`MessageIdentity`], checked on the way in.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+struct MessageIdentityData {
+    message_ref: String,
+    message_type: String,
+    version: String,
+    release: String,
+    controlling_agency: String,
+    association_code: String,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<MessageIdentityData> for MessageIdentity {
+    type Error = EdifactError;
+
+    fn try_from(data: MessageIdentityData) -> Result<Self, EdifactError> {
+        present("0062", &data.message_ref)?;
+        present("0065", &data.message_type)?;
+        Ok(Self {
+            message_ref: data.message_ref,
+            message_type: data.message_type,
+            version: data.version,
+            release: data.release,
+            controlling_agency: data.controlling_agency,
+            association_code: data.association_code,
+        })
+    }
+}
+
+/// The wire form of [`GroupIdentity`], checked on the way in.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+struct GroupIdentityData {
+    group_ref: String,
+    sender_id: String,
+    sender_qualifier: String,
+    recipient_id: String,
+    recipient_qualifier: String,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<GroupIdentityData> for GroupIdentity {
+    type Error = EdifactError;
+
+    fn try_from(data: GroupIdentityData) -> Result<Self, EdifactError> {
+        present("0048", &data.group_ref)?;
+        Ok(Self {
+            group_ref: data.group_ref,
+            sender_id: data.sender_id,
+            sender_qualifier: data.sender_qualifier,
+            recipient_id: data.recipient_id,
+            recipient_qualifier: data.recipient_qualifier,
+        })
     }
 }
 
@@ -888,7 +1241,9 @@ impl GroupWindow {
 /// [`address`](Self::address), the [`messages`](Self::messages) with their
 /// identity, and a [`ContrlLocation`] for every fault
 /// ([`fault_locations`](Self::fault_locations)) or for any other error about
-/// the same input ([`locate`](Self::locate)). See the
+/// the same input ([`locate`](Self::locate)) — the inputs of
+/// [`ContrlSubject::recovered`][crate::contrl::ContrlSubject::recovered] and
+/// [`Contrl::from_locations`][crate::contrl::Contrl::from_locations]. See the
 /// [module documentation](self) for an example.
 ///
 /// Memory holds every item of the input: at most `max_segments + 1` items when
@@ -1230,15 +1585,19 @@ impl<'a> RecoveredInterchange<'a> {
         })
     }
 
-    /// `UNG` S006 DE 0040 and DE 0007, S007 DE 0044 and DE 0007 of group
-    /// `group`, each empty when unreadable — what a `UCF` copies.
-    pub(crate) fn group_parties(&self, group: usize) -> [String; 4] {
-        let Some(window) = self.groups.get(group) else {
-            return Default::default();
-        };
+    /// The identity of group `group` — what a `UCF` names it by — or `None`
+    /// when its reference cannot be read. Unreadable parties are empty.
+    pub(crate) fn group_identity(&self, group: usize) -> Option<GroupIdentity> {
+        let window = self.groups.get(group)?;
         let index = window.first as usize;
         let get = |element, component| self.value(index, element, component).unwrap_or_default();
-        [get(1, 0), get(1, 1), get(2, 0), get(2, 1)]
+        Some(GroupIdentity {
+            group_ref: window.group_ref.clone()?,
+            sender_id: get(1, 0),
+            sender_qualifier: get(1, 1),
+            recipient_id: get(2, 0),
+            recipient_qualifier: get(2, 1),
+        })
     }
 
     /// Read component `component` of element `element` of item `index`.
