@@ -377,7 +377,7 @@ fn a_group_date_is_checked_too() {
 
 #[test]
 fn an_unsupported_syntax_version_is_e059() {
-    for version in ["0", "5", "9", "x", "X"] {
+    for version in ["0", "5", "9", "x"] {
         let input = interchange(&format!("UNB+UNOC:{version}+S+R+260101:0900+1"));
         assert_eq!(
             errors(&input),
@@ -391,12 +391,13 @@ fn an_unsupported_syntax_version_is_e059() {
 }
 
 #[test]
-fn versions_one_to_four_are_supported() {
+fn versions_one_to_four_and_x_are_supported() {
     for (version, date) in [
         ("1", "260101"),
         ("2", "260101"),
         ("3", "260101"),
         ("4", "20260101"),
+        ("X", "20260101"),
     ] {
         let input = interchange(&format!("UNB+UNOA:{version}+S+R+{date}:0900+1"));
         assert_eq!(codes(&input), [""; 0], "{input}");
@@ -712,5 +713,34 @@ UNE+1+G1'UNZ+1+{reference}'"
                 }
             }
         }
+    }
+}
+
+#[test]
+fn syntax_x_takes_the_version_3_lengths_and_the_8_digit_date() {
+    // DE 0008 is an..14 in 3X and an..35 in 4; DE 0017 is n8 in both.
+    let long_internal_id = "UNB+UNOC:X+S::ABCDEFGHIJKLMNO+R+20260101:0900+1";
+    assert_eq!(codes(&interchange(long_internal_id)), ["E049"]);
+    let v4 = long_internal_id.replace("UNOC:X", "UNOC:4");
+    assert_eq!(codes(&interchange(&v4)), [""; 0]);
+    assert_eq!(
+        codes(&interchange("UNB+UNOC:X+S+R+260101:0900+1")),
+        ["E050"]
+    );
+}
+
+#[test]
+fn an_undecodable_character_encoding_is_e062() {
+    for (s001, expected) in [
+        ("UNOY:4::5", &["E062"][..]),
+        ("UNOY:4::1", &["E062"]),
+        ("UNOC:4::8", &["E062"]),
+        ("UNOC:4::ZZZ", &["E062"]),
+        ("UNOC:4::7", &[]),
+        ("UNOC:4::2", &[]),
+        ("UNOY:4::7", &[]),
+    ] {
+        let input = interchange(&format!("UNB+{s001}+S+R+20260101:0900+1"));
+        assert_eq!(codes(&input), expected, "{input}");
     }
 }

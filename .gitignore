@@ -24,6 +24,7 @@ target
 REVIEW.md
 FINDINGS.md
 FEEDBACK_MAKO.md
+FEEDBACK_UMBRELLA.md
 .DS_Store
 # Zola build output and search index
 site/public/
@@ -33,3 +34,12 @@ site/public/
 /specs/
 /.specify/
 /.claude/
+
+# Python build and tool output (python/)
+__pycache__/
+*.so
+*.pyd
+/python/dist/
+/python/.pytest_cache/
+/python/.ruff_cache/
+/python/.mypy_cache/

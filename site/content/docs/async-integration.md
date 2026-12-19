@@ -1,13 +1,17 @@
 +++
 title = "Async Integration"
-description = "Patterns for using the synchronous edifact parser from tokio without blocking the runtime."
+description = "Parse EDIFACT in async code: the sans-I/O FeedParser for bytes as they arrive, and patterns for the blocking readers."
 weight = 100
 +++
 
-`edifact` is synchronous: its readers take `std::io::Read`. Parsing is CPU work
-over a buffer, so an async parser would add a runtime dependency without
-removing any blocking. Read with your runtime, parse synchronously. The
-patterns below use Tokio and carry over to other runtimes.
+For async sources use [`FeedParser`](https://docs.rs/edifact/latest/edifact/struct.FeedParser.html),
+which does no I/O: you read with your runtime and feed it the bytes, and it
+hands out each segment as soon as they complete it. No runtime is a
+dependency, and no thread blocks.
+
+The readers (`from_reader`, `message_windows_from_reader`) take
+`std::io::Read`; the patterns below put them on `spawn_blocking`. They use
+Tokio and carry over to other runtimes.
 
 ```bash
 cargo add edifact
@@ -18,14 +22,48 @@ cargo add tokio --features rt-multi-thread,macros,fs,io-util,sync
 
 | Payload | Source | Pattern |
 |---|---|---|
+| Any, segments as they arrive | `AsyncRead` (`TcpStream`, HTTP body, queue) | `FeedParser` |
 | Small | Any | A — buffer, then `from_bytes` |
 | Large | File | B — `spawn_blocking` + a reader |
-| Large, processed as it arrives | Any | C — channel bridge |
+| Large, message windows as they arrive | Any | C — channel bridge |
 | Large, typed | Any | D — typed channel bridge |
-| Any | `AsyncRead` (`TcpStream`, HTTP body) | E — bounded buffer, then A or B |
 
 The [default limits](@/docs/parsing.md) apply on every path: 64 KiB per
 segment, 16 MiB per message, 256 MiB in total.
+
+## `FeedParser`
+
+```rust,no_run
+use edifact::FeedParser;
+use tokio::io::{AsyncRead, AsyncReadExt};
+
+async fn receive<R: AsyncRead + Unpin>(mut source: R) -> Result<usize, Box<dyn std::error::Error>> {
+    let mut parser = FeedParser::new();
+    let mut buf = vec![0; 64 * 1024];
+    let mut segments = 0;
+    loop {
+        let n = source.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        for segment in parser.feed(&buf[..n]) {
+            let _segment = segment?; // handle it
+            segments += 1;
+        }
+    }
+    for segment in parser.finish() {
+        let _segment = segment?;
+        segments += 1;
+    }
+    Ok(segments)
+}
+```
+
+Whatever the chunk boundaries, the segments and the first error equal those of
+`from_bytes` on the whole input. Memory is one incomplete segment besides the
+chunk just fed; whitespace is dropped as it arrives. Parsing a chunk is linear
+in its size: with large chunks on a busy runtime, feed from `spawn_blocking`
+or `block_in_place`.
 
 ## A — Read into memory, parse
 
@@ -121,23 +159,6 @@ async fn stream_typed_messages(bytes: Vec<u8>) -> Result<Vec<OrderMessage>, Edif
         messages.push(result?);
     }
     Ok(messages)
-}
-```
-
-## E — From `AsyncRead`
-
-Buffer the stream, capped so a peer cannot exhaust memory, then parse as in A
-or B:
-
-```rust,no_run
-use tokio::io::AsyncReadExt;
-
-async fn parse_from_async_reader<R: tokio::io::AsyncRead + Unpin>(
-    reader: R,
-) -> Result<usize, Box<dyn std::error::Error>> {
-    let mut buf = Vec::new();
-    reader.take(256 << 20).read_to_end(&mut buf).await?;
-    Ok(edifact::from_bytes(&buf).collect::<Result<Vec<_>, _>>()?.len())
 }
 ```
 

@@ -22,9 +22,11 @@
 //!
 //! From the scan, [`RecoveredInterchange`] reads the [`InterchangeAddress`]
 //! (`UNB` sender, recipient, control reference), the message and group windows
-//! with their identity, and places every fault — or any other
-//! [`EdifactError`] about the same input — as a
-//! [`ContrlLocation`]. A recovered interchange is never a
+//! with their identity, and places every fault the bytes show — parse faults,
+//! or the envelope findings when every segment parses — as a
+//! [`ContrlLocation`] ([`fault_locations`](RecoveredInterchange::fault_locations)),
+//! and any other [`EdifactError`] about the same input with
+//! [`locate`](RecoveredInterchange::locate). A recovered interchange is never a
 //! [`ValidatedInterchange`][crate::ValidatedInterchange]: it exists to report
 //! on input, not to process it.
 //!
@@ -321,7 +323,7 @@ fn is_terminal_kind(error: &EdifactError) -> bool {
     matches!(
         error,
         EdifactError::UnexpectedEof { .. }
-            | EdifactError::InvalidUna
+            | EdifactError::InvalidUna { .. }
             | EdifactError::SegmentTooLong { .. }
             | EdifactError::LimitExceeded { .. }
     )
@@ -746,7 +748,7 @@ impl InterchangeAddress {
     ) -> Result<Self, EdifactError> {
         let address = Self {
             syntax_identifier: charset.syntax_identifier().to_owned(),
-            syntax_version: syntax_version.number().to_string(),
+            syntax_version: syntax_version.code().to_owned(),
             sender_id: sender.id,
             sender_qualifier: sender.qualifier.unwrap_or_default(),
             recipient_id: recipient.id,
@@ -766,7 +768,7 @@ impl InterchangeAddress {
     pub(crate) fn of_header(header: &crate::InterchangeHeader) -> Self {
         Self {
             syntax_identifier: header.charset.syntax_identifier().to_owned(),
-            syntax_version: header.syntax_version.number().to_string(),
+            syntax_version: header.syntax_version.code().to_owned(),
             sender_id: header.sender.id.clone(),
             sender_qualifier: header.sender.qualifier.clone().unwrap_or_default(),
             recipient_id: header.recipient.id.clone(),
@@ -1243,7 +1245,7 @@ impl GroupWindow {
 ///
 /// Answers what a `CONTRL` for a broken interchange needs: the
 /// [`address`](Self::address), the [`messages`](Self::messages) with their
-/// identity, and a [`ContrlLocation`] for every fault
+/// identity, and a [`ContrlLocation`] for every fault the bytes show
 /// ([`fault_locations`](Self::fault_locations)) or for any other error about
 /// the same input ([`locate`](Self::locate)) — the inputs of
 /// [`ContrlSubject::recovered`][crate::contrl::ContrlSubject::recovered] and
@@ -1398,10 +1400,42 @@ impl<'a> RecoveredInterchange<'a> {
         Some(place(target, code, stable))
     }
 
-    /// One location per fault, in wire order.
+    /// Every fault the bytes show, in wire order: the input for
+    /// [`Contrl::from_locations`][crate::contrl::Contrl::from_locations].
+    ///
+    /// - A scan with faults: one location per fault. Control counts and
+    ///   references are not checked: with a segment unreadable they prove
+    ///   nothing, and the faults already reject the interchange.
+    /// - A scan without faults: every error the checks that need no directory
+    ///   find — the envelope ([`validate_envelope_lenient`][crate::validate_envelope_lenient]:
+    ///   counts, references, missing or empty units, service-segment values),
+    ///   the ISO 9735-1 syntax rules ([`SyntaxValidator`][crate::SyntaxValidator])
+    ///   and the declared repertoire ([`CharsetValidator`][crate::CharsetValidator]).
+    ///   Their warnings reject nothing and are left out.
+    ///
+    /// Empty means the interchange is syntactically clean; the `CONTRL`
+    /// acknowledges it (`7`). Faults found by your own layers (a guide, a
+    /// directory) are placed with [`locate`](Self::locate) and appended.
+    ///
+    /// ```
+    /// use edifact::{RecoveredInterchange, RecoveryConfig};
+    ///
+    /// // Every segment parses, but UNT counts 9 segments where there are 3.
+    /// let input = b"UNB+UNOC:3+S+R+260101:0900+IC1'\
+    ///               UNH+1+ORDERS:D:96A:UN'BGM+220'UNT+9+1'UNZ+1+IC1'";
+    /// let recovered = RecoveredInterchange::scan(input, &RecoveryConfig::default());
+    /// let locations = recovered.fault_locations();
+    /// assert_eq!(locations.len(), 1);
+    /// assert_eq!(locations[0].error().code(), "29"); // control count does not match
+    /// assert_eq!(locations[0].message(), Some(0));
+    /// ```
+    ///
+    /// Without faults, the checks copy the scanned segments once; nothing is
+    /// checked until this is called.
     #[must_use]
     pub fn fault_locations(&self) -> Vec<ContrlLocation> {
-        self.items
+        let faults: Vec<ContrlLocation> = self
+            .items
             .iter()
             .enumerate()
             .filter_map(|(index, item)| {
@@ -1413,7 +1447,66 @@ impl<'a> RecoveredInterchange<'a> {
                     Some(fault.error().stable_code()),
                 ))
             })
-            .collect()
+            .collect();
+        if !faults.is_empty() {
+            return faults;
+        }
+        self.clean_scan_locations()
+    }
+
+    /// The findings of a scan without faults, where item index and segment
+    /// index coincide: envelope, then the directory-free syntax and charset
+    /// errors (warnings reject nothing), in input order.
+    fn clean_scan_locations(&self) -> Vec<ContrlLocation> {
+        use crate::validator::{
+            CharsetValidator, SyntaxValidator, ValidationRuleContext, Validator,
+        };
+
+        let segments: Vec<Segment<'a>> = self
+            .items
+            .iter()
+            .filter_map(|item| item.as_segment().cloned())
+            .collect();
+        let (result, located) = crate::envelope::validate_envelope_located(&segments);
+        let mut found: Vec<(usize, ContrlLocation)> = result
+            .errors
+            .iter()
+            .zip(located)
+            .filter_map(|(error, at)| {
+                let message = at.and_then(|index| self.message_of(index));
+                let location = self.locate(error, message)?;
+                Some((error.offset().unwrap_or(usize::MAX), location))
+            })
+            .collect();
+
+        let mut report = crate::ValidationReport::default();
+        let context = ValidationRuleContext::empty();
+        SyntaxValidator.validate_batch(&segments, &mut report, &context);
+        CharsetValidator::from_envelope().validate_batch(&segments, &mut report, &context);
+        found.extend(report.errors().iter().filter_map(|issue| {
+            let span = issue.span?;
+            let detail = Detail {
+                anchor: Anchor::Span(span),
+                element_index: issue.element_index.map(usize::from),
+                component_index: issue.component_index.map(usize::from),
+            };
+            let location = place(
+                self.target(&detail, None),
+                SyntaxError::for_issue(issue),
+                issue.error_code(),
+            );
+            Some((span.start, location))
+        }));
+        found.sort_by_key(|(offset, _)| *offset);
+        found.into_iter().map(|(_, location)| location).collect()
+    }
+
+    /// The index of the message window holding item `index`.
+    fn message_of(&self, index: usize) -> Option<usize> {
+        let ordinal = u32::try_from(index).ok()?;
+        self.messages
+            .iter()
+            .position(|w| (w.first..=w.end).contains(&ordinal))
     }
 
     // ── internals ────────────────────────────────────────────────────────

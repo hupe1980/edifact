@@ -16,6 +16,9 @@
 //! like a differential test and silently covers only the agreeing half.
 
 use bolero::check;
+
+#[path = "common/reference.rs"]
+mod reference;
 use edifact::{from_bytes, segments_to_bytes};
 
 #[test]
@@ -852,7 +855,9 @@ fn drawn_config(knobs: [u8; 5], input_bytes: u16, len: usize) -> edifact::Reader
         config = config.max_input_bytes(u64::from(input_bytes) % (len as u64 + 8));
     }
     let advice = match knobs[4] % 6 {
-        1 => Some(ServiceStringAdvice::for_syntax_version(Some(4))),
+        1 => Some(ServiceStringAdvice::for_syntax_version(Some(
+            edifact::SyntaxVersion::V4,
+        ))),
         2 => Some(ServiceStringAdvice::default()),
         3 => ServiceStringAdvice::from_bytes(b"UNA:;.? ~").ok(),
         _ => None,
@@ -883,6 +888,37 @@ fn fuzz_parity_raw() {
             let config = drawn_config(knobs, input_bytes, input.len());
             assert_parse_path_parity(&input, config);
         });
+}
+
+#[test]
+fn fuzz_parity_feed() {
+    // The feed parser against the slice parser, with the split points drawn
+    // too: each `cuts` byte is the length of the next piece (0 included), so
+    // a split can fall anywhere — inside a `UNA`, between a release character
+    // and the byte it escapes, inside a byte order mark.
+    check!()
+        .with_type::<(Vec<u8>, Vec<u8>, [u8; 5], u16)>()
+        .cloned()
+        .for_each(
+            |(input, cuts, knobs, input_bytes): (Vec<u8>, Vec<u8>, [u8; 5], u16)| {
+                let config = drawn_config(knobs, input_bytes, input.len());
+                let mut rest = &input[..];
+                let mut pieces = Vec::new();
+                // Bounded, so a run of empty pieces still ends.
+                for &n in cuts.iter().cycle().take(input.len() * 2 + 2) {
+                    let (piece, tail) = rest.split_at(usize::from(n).min(rest.len()));
+                    pieces.push(piece);
+                    rest = tail;
+                }
+                pieces.push(rest);
+                assert_eq!(
+                    parity::feed_result(&input, config, pieces.into_iter()),
+                    parity::slice_result(&input, config),
+                    "feed and slice disagree on {:?} cut by {cuts:?} under {config:?}",
+                    String::from_utf8_lossy(&input),
+                );
+            },
+        );
 }
 
 #[test]
@@ -922,6 +958,35 @@ fn fuzz_parity_structured() {
             let config = drawn_config(knobs, input_bytes, input.len());
             assert_parse_path_parity(&input, config);
         });
+}
+
+#[test]
+fn fuzz_reference() {
+    // The parser and the reference decoder written from ISO 9735-1 agree:
+    // equal values or both refuse. Each byte picks a symbol EDIFACT gives
+    // meaning to, after a head that sets the service characters a different
+    // way, so splits, releases and repetitions are hit, not just rejects.
+    const SYMBOLS: &[u8] = b"ABGMNU:+?'* \r\n.;|!\xC3\xA9\xFF";
+    let heads: [&[u8]; 6] = [
+        b"",
+        b"BGM+",
+        b"UNA:+.? 'BGM+",
+        b"UNA;|,!^~BGM|",
+        b"UNB+UNOC:4+S+R+20260101:0900+1'BGM+",
+        b"\xEF\xBB\xBF UNB+UNOC:3+S+R+260101:0900+1'BGM+",
+    ];
+    check!().with_type::<Vec<u8>>().for_each(|bytes: &Vec<u8>| {
+        let (head, body) = match bytes.split_first() {
+            Some((&first, rest)) => (heads[usize::from(first) % heads.len()], rest),
+            None => (&b""[..], &[][..]),
+        };
+        let mut input = head.to_vec();
+        input.extend(
+            body.iter()
+                .map(|&b| SYMBOLS[usize::from(b) % SYMBOLS.len()]),
+        );
+        reference::assert_agree(&input);
+    });
 }
 
 #[test]

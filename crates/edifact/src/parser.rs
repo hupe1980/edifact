@@ -754,9 +754,17 @@ impl Budget {
     }
 }
 
+/// What reading the head of the input produced.
+enum HeadStep {
+    /// A `UNA`, which settled the delimiters; no segment yet.
+    Una,
+    /// The first segment, or the end of the input.
+    Segment(Option<OwnedSegment>),
+}
+
 /// Streaming state for [`OwnedSegmentStream`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StreamState {
+pub(crate) enum StreamState {
     /// UNA header not yet scanned; must inspect first bytes.
     Init,
     /// UNA has been scanned (or was absent); streaming segments.
@@ -817,13 +825,13 @@ enum StreamState {
 ///   whitespace stops within one read buffer of the budget (the
 ///   `resource_limits` test `every_default_entry_point_stops_endless_input`).
 pub struct OwnedSegmentStream<R: BufRead> {
-    reader: R,
-    ssa: crate::tokenizer::ServiceStringAdvice,
-    state: StreamState,
-    stream_offset: u64,
+    pub(crate) reader: R,
+    pub(crate) ssa: crate::tokenizer::ServiceStringAdvice,
+    pub(crate) state: StreamState,
+    pub(crate) stream_offset: u64,
     config: ReaderConfig,
     /// Count and byte budgets with their running totals.
-    budget: Budget,
+    pub(crate) budget: Budget,
     /// Whether the delimiters are already settled — because the caller supplied
     /// them, or because a `UNA` stated them.  While this is `false` the `UNB`'s
     /// own syntax version still gets to choose the repetition separator.
@@ -835,7 +843,7 @@ impl<R: BufRead> OwnedSegmentStream<R> {
         Self::with_config(reader, ReaderConfig::default())
     }
 
-    fn with_config(reader: R, config: ReaderConfig) -> Self {
+    pub(crate) fn with_config(reader: R, config: ReaderConfig) -> Self {
         let (ssa, delimiters_settled) = match config.service_string_advice {
             Some(ssa) => (ssa, true),
             None => (crate::tokenizer::ServiceStringAdvice::default(), false),
@@ -879,13 +887,14 @@ impl<R: BufRead> OwnedSegmentStream<R> {
     /// past `max_input_bytes` — at most the two bytes after a mark's first byte
     /// and the eight after a `U` — and the budget is then applied to the unit
     /// they turned out to be.
-    fn read_head(&mut self, cursor: &mut SlowCursor) -> Result<Option<OwnedSegment>, EdifactError> {
+    fn read_head(&mut self, cursor: &mut SlowCursor) -> Result<HeadStep, EdifactError> {
         let bom = crate::tokenizer::UTF8_BOM;
         let mut prefix: SmallVec<[u8; 3]> = SmallVec::new();
         let Some(&first) = self.reader.fill_buf()?.first() else {
-            return Ok(None);
+            return Ok(HeadStep::Segment(None));
         };
-        if first == bom[0] {
+        // A byte order mark is one only at the start of the input.
+        if first == bom[0] && cursor.offset == 0 {
             self.probe(cursor, &mut prefix, &bom)?;
             if prefix.as_slice() == bom {
                 self.budget.admit_bytes(bom.len() as u64)?;
@@ -896,19 +905,21 @@ impl<R: BufRead> OwnedSegmentStream<R> {
         let mut start = 0;
         if prefix.is_empty() {
             let Some((offset, byte)) = read_next_non_ws_byte(&mut self.reader, cursor)? else {
-                return Ok(None);
+                return Ok(HeadStep::Segment(None));
             };
             start = offset;
             prefix.push(byte);
             if byte == b'U' {
                 self.probe(cursor, &mut prefix, b"NA")?;
                 if prefix.as_slice() == b"UNA" {
+                    // The segments after it are read as any later segment is.
                     self.read_una(cursor, start)?;
-                    return self.read_segment(cursor);
+                    return Ok(HeadStep::Una);
                 }
             }
         }
         self.locate_and_parse(cursor, &prefix, start)
+            .map(HeadStep::Segment)
     }
 
     /// Read on while the next bytes spell `expected` — a byte order mark, or
@@ -938,7 +949,11 @@ impl<R: BufRead> OwnedSegmentStream<R> {
     ///
     /// Fewer than six is `E001` at the end of the input (ISO 9735-1 Annex A).
     /// The nine bytes are one unit against `max_input_bytes`.
-    fn read_una(&mut self, cursor: &mut SlowCursor, start: usize) -> Result<(), EdifactError> {
+    pub(crate) fn read_una(
+        &mut self,
+        cursor: &mut SlowCursor,
+        start: usize,
+    ) -> Result<(), EdifactError> {
         let mut una = [0u8; 6];
         for slot in &mut una {
             let Some(byte) = read_raw_byte(&mut self.reader, cursor)? else {
@@ -952,7 +967,9 @@ impl<R: BufRead> OwnedSegmentStream<R> {
         self.budget.admit_bytes(start as u64 + 9)?;
         let declared = crate::tokenizer::ServiceStringAdvice::from_una(una);
         if !declared.is_valid() {
-            return Err(EdifactError::InvalidUna);
+            return Err(EdifactError::InvalidUna {
+                offset: Some(start),
+            });
         }
         // A malformed UNA is an error even when the caller supplied its own
         // advice — the input is broken either way — but the caller's choice,
@@ -1006,7 +1023,9 @@ impl<R: BufRead> OwnedSegmentStream<R> {
             // §7.2). The slice path sniffs the same bytes before tokenizing,
             // so the head `UNB` is itself read under the advice it declares.
             self.delimiters_settled = true;
-            if crate::tokenizer::sniff_syntax_version(&bytes) == Some(4) {
+            if crate::tokenizer::sniff_syntax_version(&bytes)
+                .is_some_and(crate::SyntaxVersion::repetition_by_default)
+            {
                 self.ssa.repetition_sep = b'*';
             }
         }
@@ -1244,7 +1263,14 @@ impl<R: BufRead> Iterator for OwnedSegmentStream<R> {
             };
             let read = if self.state == StreamState::Init {
                 self.state = StreamState::Running;
-                self.read_head(&mut cursor)
+                match self.read_head(&mut cursor) {
+                    Ok(HeadStep::Una) => {
+                        self.stream_offset = cursor.offset as u64;
+                        continue;
+                    }
+                    Ok(HeadStep::Segment(segment)) => Ok(segment),
+                    Err(error) => Err(error),
+                }
             } else {
                 self.read_segment(&mut cursor)
             };
@@ -1337,11 +1363,11 @@ pub fn from_reader_with_config<R: Read>(
 }
 
 /// Position of the slow path, with the byte budget it may not read past.
-struct SlowCursor {
+pub(crate) struct SlowCursor {
     /// Absolute offset of the next byte to read.
-    offset: usize,
+    pub(crate) offset: usize,
     /// `max_input_bytes`: reading a byte at or beyond it is `E036`.
-    max_input_bytes: Option<u64>,
+    pub(crate) max_input_bytes: Option<u64>,
 }
 
 /// Read the rest of a segment whose first bytes, `prefix`, are already
@@ -1874,6 +1900,6 @@ mod tests {
         let err = crate::from_reader(std::io::Cursor::new(input))
             .collect::<Result<Vec<_>, _>>()
             .expect_err("invalid UNA should fail reader parsing");
-        assert!(matches!(err, EdifactError::InvalidUna));
+        assert!(matches!(err, EdifactError::InvalidUna { .. }));
     }
 }

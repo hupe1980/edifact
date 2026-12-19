@@ -76,6 +76,24 @@ fn bench_parse_reader_1mb(b: Bencher) {
     });
 }
 
+#[divan::bench]
+fn bench_parse_feed_1mb_64k_chunks(b: Bencher) {
+    let data = one_mb();
+    b.bench(|| {
+        let mut parser = edifact::FeedParser::new();
+        let mut segments = Vec::new();
+        for chunk in black_box(data).chunks(64 * 1024) {
+            for segment in parser.feed(chunk) {
+                segments.push(segment.expect("bench fixture must be valid EDIFACT"));
+            }
+        }
+        for segment in parser.finish() {
+            segments.push(segment.expect("bench fixture must be valid EDIFACT"));
+        }
+        segments
+    });
+}
+
 // ── writer / serialize benchmarks ─────────────────────────────────────────────
 
 #[divan::bench]
@@ -226,5 +244,18 @@ fn bench_parse_and_validate_1mb(b: Bencher) {
             .collect::<Result<Vec<_>, _>>()
             .expect("bench fixture must be valid EDIFACT");
         ctx.validate(&segs).total_issues()
+    });
+}
+
+/// The one call a receiver makes to acknowledge an interchange: a recovering
+/// scan, then every fault the bytes show (on a clean interchange: the
+/// envelope, syntax and charset checks), which is what a `CONTRL` reports.
+#[divan::bench]
+fn bench_scan_and_fault_locations_1mb(b: Bencher) {
+    let data = one_mb_interchange();
+    let config = edifact::RecoveryConfig::default();
+    b.bench(|| {
+        let recovered = edifact::RecoveredInterchange::scan(black_box(data), &config);
+        recovered.fault_locations().len()
     });
 }

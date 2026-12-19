@@ -608,15 +608,29 @@ pub(crate) fn detail_of(error: &EdifactError) -> Option<Detail<'_>> {
             .component(*component_index),
         // About the interchange as a whole: the trailing segment is no part of it.
         E::DataAfterInterchangeTrailer { .. } => Detail::new(Anchor::Interchange),
-        E::UnrecognisedSyntaxIdentifier(_) | E::UnsupportedCharset { .. } => {
+        E::UnrecognisedSyntaxIdentifier(_)
+        | E::UnsupportedCharset { .. }
+        | E::RepertoireNotInSyntaxVersion { .. } => {
             // UNB S001 DE 0001: element 2, component 1.
             Detail::new(Anchor::Service("UNB")).element(0).component(0)
+        }
+        // UNB S001 DE 0133: element 2, component 4.
+        E::UnsupportedCharacterEncoding { .. } => {
+            Detail::new(Anchor::Service("UNB")).element(0).component(3)
         }
         E::InterchangeTooLarge { .. } | E::LimitExceeded { .. } | E::EmptyInterchange { .. } => {
             Detail::new(Anchor::Interchange)
         }
-        E::InvalidUna => Detail::new(Anchor::Service("UNA")),
-        E::InvalidSegmentTag(_) | E::CharacterNotInRepertoire { .. } => {
+        E::InvalidUna { .. } => Detail::new(Anchor::Service("UNA")),
+        // The tag is the invalid value: the segment, not one of its elements.
+        E::InvalidSegmentTag {
+            offset: Some(offset),
+            ..
+        } => Detail::new(Anchor::Offset {
+            offset: *offset,
+            element: false,
+        }),
+        E::InvalidSegmentTag { offset: None, .. } | E::CharacterNotInRepertoire { .. } => {
             Detail::new(Anchor::Unplaced)
         }
         E::MissingRequiredElement { tag, element_index }
@@ -1082,7 +1096,7 @@ mod tests {
 
     #[test]
     fn repetitions_do_not_advance_the_element() {
-        let v4 = ServiceStringAdvice::for_syntax_version(Some(4));
+        let v4 = ServiceStringAdvice::for_syntax_version(Some(crate::SyntaxVersion::V4));
         assert_eq!(element_position(b"RFF+A*B+C'", 6, &v4), (Some(2), None));
         assert_eq!(element_position(b"RFF+A*B+C'", 8, &v4), (Some(3), None));
     }

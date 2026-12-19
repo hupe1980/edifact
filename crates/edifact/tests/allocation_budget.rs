@@ -114,11 +114,10 @@ const ONE_MB_READER_STREAM_PEAK: usize = 9_347;
 /// Allocator calls for streaming `one_mb()` through `from_bytes`.
 const ONE_MB_SLICE_ALLOCS: usize = 44_013;
 /// Allocator calls of the first `orders_conforming.edi` segment on the reader
-/// path (`UNH+1+ORDERS:D:11A:UN`, read byte by byte after the `UNA`):
-/// 1 `BufReader` buffer + 4 raw-segment buffer (capacity 3, then 6, 12, 24 for
-/// 22 bytes including the terminator) + 1 element vector + 1 tag + 5 non-empty
+/// path (`UNH+1+ORDERS:D:11A:UN`, straight from the read buffer after the
+/// `UNA`): 1 `BufReader` buffer + 1 element vector + 1 tag + 5 non-empty
 /// component values.
-const ORDERS_READER_FIRST_SEGMENT_ALLOCS: usize = 12;
+const ORDERS_READER_FIRST_SEGMENT_ALLOCS: usize = 8;
 
 /// Ceiling on parsed heap per input byte: holding one message window (or a
 /// collected interchange) of `n` input bytes takes at most `HEAP_FACTOR × n`.
@@ -249,7 +248,7 @@ fn orders_fixture_reader_budget() {
     assert_eq!(counts[1..], [5, 5, 5, 5, 5, 5, 4, 4]);
     assert_eq!(
         counts[0], ORDERS_READER_FIRST_SEGMENT_ALLOCS,
-        "UNH (slow path): re-commit ORDERS_READER_FIRST_SEGMENT_ALLOCS if intended"
+        "UNH (first read fills the buffer): re-commit ORDERS_READER_FIRST_SEGMENT_ALLOCS if intended"
     );
 }
 

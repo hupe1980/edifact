@@ -19,24 +19,26 @@ use crate::validator::ValidationLayer;
 ///
 /// | Variant | Severity | Why |
 /// |---|---|---|
-/// | [`InvalidCodeValue`][crate::EdifactError::InvalidCodeValue] | `Warning` | Non-standard extension codes are common and often intentional. |
+/// | [`InvalidCodeValue`][crate::EdifactError::InvalidCodeValue] in a message segment | `Warning` | Non-standard extension codes in directory code lists are common and often intentional. |
 /// | [`BlankDataElementValue`][crate::EdifactError::BlankDataElementValue] | `Warning` | Violates §9.3, but the value is still readable. |
 /// | [`TrailingSeparator`][crate::EdifactError::TrailingSeparator] | `Warning` | Violates §8.7.1/§8.7.2; a correct parser reads it anyway. |
 /// | [`InsignificantCharacters`][crate::EdifactError::InsignificantCharacters] | `Warning` | Violates §9.1; the value is still readable. |
-/// | everything else | `Error` | Structural violations, control-reference mismatches, parse faults. |
+/// | [`RepertoireNotInSyntaxVersion`][crate::EdifactError::RepertoireNotInSyntaxVersion] | `Warning` | The repertoire is not one of the version's, but the data decodes. |
+/// | everything else | `Error` | Structural violations, control-reference mismatches, parse faults, and a code outside an ISO 9735 service code list (`InvalidCodeValue` in a `UN?` segment), which [`validate_envelope`](crate::validate_envelope) refuses. |
 ///
-/// [`QualifierMismatch`][crate::EdifactError::QualifierMismatch] is deliberately
-/// *not* a warning: it is only ever raised for `UNZ`/`UNE`/`UNT` control-reference
-/// mismatches, which are hard ISO 9735-1 violations. Downgrading it let a spliced
-/// or truncated interchange pass `validate(..).result()`.
+/// [`QualifierMismatch`][crate::EdifactError::QualifierMismatch] is an error: it
+/// is raised only for `UNZ`/`UNE`/`UNT` control-reference mismatches, the mark of
+/// a spliced or truncated interchange (ISO 9735-1).
 #[must_use]
 pub fn severity_for_error(error: &crate::EdifactError) -> ValidationSeverity {
     use crate::EdifactError as E;
     match error {
+        E::InvalidCodeValue { tag, .. } if tag.starts_with("UN") => ValidationSeverity::Error,
         E::InvalidCodeValue { .. }
         | E::BlankDataElementValue { .. }
         | E::TrailingSeparator { .. }
-        | E::InsignificantCharacters { .. } => ValidationSeverity::Warning,
+        | E::InsignificantCharacters { .. }
+        | E::RepertoireNotInSyntaxVersion { .. } => ValidationSeverity::Warning,
         _ => ValidationSeverity::Error,
     }
 }
@@ -51,11 +53,8 @@ pub fn severity_for_error(error: &crate::EdifactError) -> ValidationSeverity {
 /// # Ordering
 ///
 /// Comparison follows *severity*, not declaration order:
-/// `Info < Warning < Error < Critical`.  The derived ordering said the opposite
-/// — it ranked `Critical` lowest, so `issues.max_by_key(|i| i.severity)` picked
-/// the least important issue — while [`numeric_level`][Self::numeric_level] said
-/// the reverse.  One of the two had to give, and the one that matches the word
-/// "severity" wins.
+/// `Info < Warning < Error < Critical`, as [`numeric_level`][Self::numeric_level]
+/// does, so `issues.max_by_key(|i| i.severity)` picks the most severe issue.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -266,8 +265,8 @@ impl FindingKind {
         match error {
             E::UnexpectedEof { .. }
             | E::InvalidDelimiter { .. }
-            | E::InvalidSegmentTag(_)
-            | E::InvalidUna
+            | E::InvalidSegmentTag { .. }
+            | E::InvalidUna { .. }
             | E::InvalidReleaseSequence { .. }
             | E::UnexpectedDataToken { .. }
             | E::RepetitionSeparatorNotDeclared
@@ -278,6 +277,7 @@ impl FindingKind {
             | E::UnrecognisedSyntaxIdentifier(_)
             | E::CharacterNotInRepertoire { .. }
             | E::UnsupportedCharset { .. }
+            | E::UnsupportedCharacterEncoding { .. }
             | E::CharacterRepertoireMismatch { .. } => Self::Charset,
             E::MessageCountMismatch { .. }
             | E::GroupCountMismatch { .. }
@@ -315,7 +315,8 @@ impl FindingKind {
             E::PackageNotSupported { .. }
             | E::InteractiveSegmentNotSupported { .. }
             | E::SecuritySegmentNotSupported { .. }
-            | E::UnsupportedSyntaxVersion { .. } => Self::Unsupported,
+            | E::UnsupportedSyntaxVersion { .. }
+            | E::RepertoireNotInSyntaxVersion { .. } => Self::Unsupported,
             E::Io(_)
             | E::InvalidEventSequence { .. }
             | E::InvalidElementPosition
@@ -2089,8 +2090,14 @@ mod tests {
                 },
                 K::ControlMismatch,
             ),
-            (E::InvalidSegmentTag("x".into()), K::Syntax),
-            (E::InvalidUna, K::Syntax),
+            (
+                E::InvalidSegmentTag {
+                    tag: "x".into(),
+                    offset: None,
+                },
+                K::Syntax,
+            ),
+            (E::InvalidUna { offset: None }, K::Syntax),
             (
                 E::MissingRequiredElement {
                     tag: tag(),

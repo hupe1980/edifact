@@ -75,7 +75,7 @@ fn lone_delimiters_are_rejected_with_precise_errors() {
     ));
     assert!(matches!(
         parse(b"?").unwrap_err(),
-        EdifactError::InvalidSegmentTag(_)
+        EdifactError::InvalidSegmentTag { .. }
     ));
 }
 
@@ -188,7 +188,7 @@ fn invalid_utf8_is_rejected_not_silently_replaced() {
     assert!(
         matches!(
             err,
-            EdifactError::InvalidText { .. } | EdifactError::InvalidSegmentTag(_)
+            EdifactError::InvalidText { .. } | EdifactError::InvalidSegmentTag { .. }
         ),
         "{err:?}"
     );
@@ -291,7 +291,7 @@ fn alphanumeric_delimiters_are_rejected() {
 #[test]
 fn duplicate_delimiters_are_rejected() {
     let err = parse(b"UNA::.? 'BGM:220'").expect_err("component_sep == element_sep");
-    assert!(matches!(err, EdifactError::InvalidUna));
+    assert!(matches!(err, EdifactError::InvalidUna { .. }));
 }
 
 #[test]

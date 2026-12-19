@@ -5,8 +5,9 @@ weight = 60
 +++
 
 Process large interchanges one segment or one message at a time. Reader APIs
-are synchronous (`std::io::Read`); see
-[Async Integration](@/docs/async-integration.md) for async runtimes.
+pull from a `std::io::Read`; `FeedParser` is pushed bytes as they arrive and
+does no I/O, for async runtimes and callback-driven sources
+([Async Integration](@/docs/async-integration.md)).
 
 ---
 
@@ -15,6 +16,7 @@ are synchronous (`std::io::Read`); see
 | API | Source | Output | Memory model |
 |---|---|---|---|
 | `from_reader(reader)` | `impl Read` | `Iterator<Item = Result<OwnedSegment, _>>` | One segment |
+| `FeedParser::feed(bytes)` | bytes as they arrive | `Iterator<Item = Result<OwnedSegment, _>>` per call | One incomplete segment |
 | `message_windows(input)` | `&[u8]` | `Iterator<Item = Result<MessageWindow<'_>, _>>` | One message window |
 | `message_windows_from_reader(reader)` | `impl Read` | `Iterator<Item = Result<MessageWindow, _>>` | One message window |
 | `deserialize_each(input)` | `&[u8]` | `Iterator<Item = Result<T, _>>` | One segment |
@@ -301,7 +303,7 @@ for result in from_reader(input) {
 
 ## Decoding a stream without making it eager
 
-A `UNOC`…`UNOK` stream must be read up to its `UNB` before decoding.
+A `UNOC`…`UNOL` stream must be read up to its `UNB` before decoding.
 `decode_reader` does that up front and returns a `Result`.
 `from_reader_decoded` defers it to the first `next()`, so the pipeline stays a
 plain `Iterator`:

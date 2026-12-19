@@ -1,5 +1,5 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 //! `edifact` — EDIFACT (ISO 9735) for Rust: zero-copy parser, a writer that
 //! computes its envelope, typed (de)serialization, layered validation, `DTM`
@@ -62,6 +62,9 @@
 //!   `DTM` values — decode, format, compare, build and validate.
 //! - `dtm-time` (off by default): `dtm` plus conversions to and from the
 //!   [`time`](https://docs.rs/time/0.3) crate.
+//! - `faults` (off by default, no dependencies): [`faults`], one deliberately
+//!   wrong interchange per fault found in the bytes, with the outcome this
+//!   crate guarantees — fixtures for testing a receiver.
 //!
 //! Features are additive: each adds items and trait impls, and none changes
 //! parsing or validation behaviour.
@@ -193,6 +196,10 @@ pub mod dtm;
 pub(crate) mod envelope;
 /// Error types and validation reporting primitives.
 pub(crate) mod error;
+#[cfg(feature = "faults")]
+#[cfg_attr(docsrs, doc(cfg(feature = "faults")))]
+pub mod faults;
+pub mod feed;
 pub mod group;
 pub(crate) mod header;
 /// Core zero-copy and owned EDIFACT data model types.
@@ -276,7 +283,7 @@ pub use de::{
 pub use directory_validator::{
     ComponentRef, DirectoryValidator, DirectoryValidatorBuilder, ElementPath, ElementRef,
     LayoutAudit, LayoutFinding, LayoutSlot, OwnedComponentRef, OwnedElementRef, OwnedSegmentDef,
-    Repr, ReprKind, SegmentDefinition, SegmentLayout, Status, audit_directory,
+    ParseReprError, Repr, ReprKind, SegmentDefinition, SegmentLayout, Status, audit_directory,
 };
 #[cfg(feature = "derive")]
 #[cfg_attr(docsrs, doc(cfg(feature = "derive")))]
@@ -284,6 +291,7 @@ pub use edifact_derive::{
     EdifactCompositeDeserialize, EdifactCompositeSerialize, EdifactDeserialize, EdifactSerialize,
 };
 pub use event::{EdifactEvent, EventEmitter, VecEmitter, WriterEmitter};
+pub use feed::FeedParser;
 pub use ser::{
     DecimalFloat, EdifactCompositeSerialize, EdifactSerialize, emit_sparse_segment, to_bytes,
     to_edifact_string,
@@ -376,6 +384,19 @@ impl<'a> Iterator for FromBytesIter<'a> {
 }
 
 impl FromBytesIter<'_> {
+    /// The service characters this parse splits with: from `UNA`, from the
+    /// configuration, or the defaults with the repetition separator resolved
+    /// from the syntax version in `UNB`. Settled before the first segment.
+    ///
+    /// ```
+    /// let segments = edifact::from_bytes(b"UNA:+.? 'BGM+220'");
+    /// assert_eq!(segments.service_string_advice().element_sep, b'+');
+    /// ```
+    #[must_use]
+    pub fn service_string_advice(&self) -> tokenizer::ServiceStringAdvice {
+        self.ssa
+    }
+
     /// The answer for a parse `error` raised over a budget-truncated input.
     ///
     /// The reader path checks each unit — the segment after `last_end`, with
@@ -865,7 +886,7 @@ mod tests {
         let err = from_bytes(b"UNA::.? 'BGM:220'")
             .collect::<Result<Vec<_>, _>>()
             .expect_err("invalid UNA should fail slice parsing");
-        assert!(matches!(err, EdifactError::InvalidUna));
+        assert!(matches!(err, EdifactError::InvalidUna { .. }));
     }
 }
 
@@ -930,6 +951,13 @@ mod doc_guides {
     guide!(
         DatesAndTimes,
         "../../../site/content/docs/dates-and-times.md"
+    );
+
+    // The fault-catalogue guide's examples use `edifact::faults`.
+    #[cfg(feature = "faults")]
+    guide!(
+        FaultCatalogue,
+        "../../../site/content/docs/fault-catalogue.md"
     );
 
     // The diagnostics guide's examples use `miette` types.

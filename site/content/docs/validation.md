@@ -180,19 +180,19 @@ envelope.
 | Mandatory element / component present | `E008` / `E021` |
 | Character class, maximum and fixed length | `E048`, `E049`, `E050` |
 | S004 is a calendar date and a 24-hour time | `E060` |
-| `UNB` S001 DE 0002 is `1`, `2`, `3` or `4` | `E059` |
+| `UNB` S001 DE 0002 is `1`, `2`, `3`, `4` or `X` | `E059` |
 | `UIB`…`UIZ` (interactive), `USA`…`USY` (security), any other `U` tag — anywhere, message bodies included | `E055`, `E056`, `E057` |
 | Nothing but whitespace after the first `UNZ` outside a message | `E058` |
 
 Representations that differ between syntax versions:
 
-| Data element | Versions 1–3 | Version 4 |
-|---|---|---|
-| 0008, 0014 | `an..14` | `an..35` |
-| 0017 (S004 date) | `n6` `YYMMDD` | `n8` `CCYYMMDD` |
-| 0051 | `an..2` | `an..3` |
-| 0074 | `n..6` | `n..10` |
-| 0135 | `a3` | `an..3` |
+| Data element | Versions 1–3 | Version `X` | Version 4 |
+|---|---|---|---|
+| 0008, 0014 | `an..14` | `an..14` | `an..35` |
+| 0017 (S004 date) | `n6` `YYMMDD` | `n8` `CCYYMMDD` | `n8` `CCYYMMDD` |
+| 0051 | `an..2` | `an..2` | `an..3` |
+| 0074 | `n..6` | `n..6` | `n..10` |
+| 0135 | `a3` | `a3` | `an..3` |
 
 With an unknown DE 0002 (`E059`) either form is accepted. A count that is not
 a number is `E048` and is not compared.
@@ -587,12 +587,13 @@ A position without a representation is not checked.
 ### Service tables
 
 `edifact::service` declares the representations of ISO 9735-10:2002 §5 for
-syntax versions 1–4. `UNZ+abc+IC1'` (DE 0036 is `n..6`) and a 20-character
+syntax versions 1–4 and `X`. `UNZ+abc+IC1'` (DE 0036 is `n..6`) and a 20-character
 `UNB` DE 0020 (`an..14`) are rejected with no directory: by the envelope layer,
 and by `DirectoryValidator` with `service::lookup`, which adds `E053`.
 
 A position whose form differs between versions declares both; the checker picks
-by `UNB` S001 DE 0002 (versions 1 and 2 use the version 3 form):
+by `UNB` S001 DE 0002 (versions 1, 2 and `X` use the version 3 form, except
+`X`'s DE 0017):
 
 ```rust
 use edifact::{ComponentRef, Repr, Status};
@@ -601,7 +602,7 @@ const DATE: ComponentRef = ComponentRef::new(1, "0017", Status::Mandatory)
     .with_repr_by_syntax_version(Repr::n(6), Repr::n(8));
 ```
 
-Without a known version (a bare message window, or DE 0002 outside `1`–`4`)
+Without a known version (a bare message window, or DE 0002 outside `1`–`4`, `X`)
 both forms pass; a seven-digit date still fails.
 
 ---

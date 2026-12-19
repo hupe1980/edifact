@@ -14,6 +14,25 @@ pub(crate) fn escape_control(text: &str) -> EscapeControl<'_> {
     EscapeControl(text)
 }
 
+/// `" at byte offset N"` when the error carries an input position, nothing
+/// when it does not (the writer and caller-data paths).
+pub(crate) fn at_offset(offset: Option<usize>) -> AtOffset {
+    AtOffset(offset)
+}
+
+/// [`Display`](fmt::Display) of [`at_offset`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AtOffset(Option<usize>);
+
+impl fmt::Display for AtOffset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(offset) => write!(f, " at byte offset {offset}"),
+            None => Ok(()),
+        }
+    }
+}
+
 /// [`Display`](fmt::Display) of [`escape_control`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct EscapeControl<'a>(&'a str);
@@ -244,8 +263,14 @@ pub enum EdifactError {
     /// Invalid or malformed segment tag.
     ///
     /// Segment tags must be exactly 3 ASCII uppercase letters.
-    #[error("invalid segment tag {0:?}")]
-    InvalidSegmentTag(String),
+    #[error("invalid segment tag {tag:?}{at}", at = at_offset(*.offset))]
+    InvalidSegmentTag {
+        /// The tag as read or given.
+        tag: String,
+        /// Byte offset of the segment in the input; `None` when the tag came
+        /// from the caller (the writer, a directory table).
+        offset: Option<usize>,
+    },
 
     /// Invalid UNA service string advice.
     ///
@@ -258,8 +283,12 @@ pub enum EdifactError {
     /// The **decimal mark is not checked**: ISO 9735-1 Annex B says the character
     /// in that position "shall be ignored by the recipient", and it is the one
     /// position where the standard permits a space.
-    #[error("invalid UNA service string advice")]
-    InvalidUna,
+    #[error("invalid UNA service string advice{at}", at = at_offset(*.offset))]
+    InvalidUna {
+        /// Byte offset of the `UNA` in the input; `None` when the service
+        /// characters came from the caller (the writer, a reader config).
+        offset: Option<usize>,
+    },
 
     /// Missing required element in a segment.
     ///
@@ -532,11 +561,11 @@ pub enum EdifactError {
     /// repertoire this crate recognises.
     ///
     /// DE 0001 is `UN` plus a repertoire code from the ISO 9735-10 code list.
-    /// This crate recognises `UNOA`–`UNOK` and `UNOY`; `UNOX` and `KECA` (a
+    /// This crate recognises `UNOA`–`UNOL`, `UNOW` and `UNOY`; `UNOX` and `KECA` (a
     /// Korean identifier outside ISO 9735) are refused as
     /// [`UnsupportedCharset`][Self::UnsupportedCharset]; anything else is
     /// reported here.
-    #[error("unrecognised syntax identifier '{}': expected UNOA-UNOK or UNOY", escape_control(.0))]
+    #[error("unrecognised syntax identifier '{}': expected UNOA-UNOL, UNOW or UNOY", escape_control(.0))]
     UnrecognisedSyntaxIdentifier(String),
 
     /// A control reference was reused within the scope that requires it to be unique.
@@ -696,6 +725,44 @@ pub enum EdifactError {
     UnsupportedCharset {
         /// The `UNB` S001 DE 0001 value that could not be handled.
         syntax_identifier: String,
+    },
+
+    /// `UNB` S001 DE 0133 declares a character encoding this crate refuses.
+    ///
+    /// DE 0133 decides how the repertoire is encoded (ISO 9735-1:2002 §6).
+    /// Absent, `1` or `2` select the single-byte default of `UNOA`–`UNOL`; `7`
+    /// selects UTF-8 for every repertoire, and `UNOW`/`UNOY` are UTF-8 when it
+    /// is absent. Every other value (UCS-2, UCS-4, UTF-16, `ZZZ`, …) is refused
+    /// before a payload byte is decoded, rather than misread.
+    #[error(
+        "character encoding '{encoding}' (UNB S001 DE 0133) is not supported for {syntax_identifier}",
+        encoding = escape_control(.encoding),
+        syntax_identifier = escape_control(.syntax_identifier)
+    )]
+    UnsupportedCharacterEncoding {
+        /// The `UNB` S001 DE 0001 value.
+        syntax_identifier: String,
+        /// The `UNB` S001 DE 0133 value.
+        encoding: String,
+    },
+
+    /// `UNB` S001 names a repertoire the declared syntax version does not
+    /// define, such as `UNOY:3` or `UNOC:1`.
+    ///
+    /// A warning: the data stays readable. `UNOA` and `UNOB` exist in every
+    /// version, `UNOC`–`UNOF` from version 3, `UNOW` in 4 and `X`, the others in
+    /// 4 only (JWG1 DE 0001). Reported by `CONTRL` as code 2.
+    #[error(
+        "repertoire {syntax_identifier} is not defined in syntax version {version}",
+        syntax_identifier = escape_control(.syntax_identifier)
+    )]
+    RepertoireNotInSyntaxVersion {
+        /// The `UNB` S001 DE 0001 value.
+        syntax_identifier: String,
+        /// The `UNB` S001 DE 0002 value.
+        version: crate::SyntaxVersion,
+        /// Byte range of DE 0001.
+        span: Span,
     },
 
     /// An interchange carries neither a message nor a group.
@@ -1005,10 +1072,10 @@ pub enum EdifactError {
 
     /// `UNB` S001 DE 0002 names a syntax version this crate does not support.
     ///
-    /// Versions `1` to `4` are supported (ISO 9735-1:2002 §2); `X`
-    /// (ISO 9735-11) and any other value are refused. Reported by `CONTRL`
-    /// as code 2 on the interchange.
-    #[error("UNB S001 DE 0002 syntax version {value:?} is not supported; expected 1, 2, 3 or 4")]
+    /// Versions `1` to `4` (ISO 9735-1:2002 §2) and `X` (ISO 9735-11) are
+    /// supported; any other value is refused. Reported by `CONTRL` as code 2
+    /// on the interchange.
+    #[error("UNB S001 DE 0002 syntax version {value:?} is not supported; expected 1, 2, 3, 4 or X")]
     UnsupportedSyntaxVersion {
         /// The declared value.
         value: String,
@@ -1233,6 +1300,10 @@ impl EdifactError {
                 tag,
                 span: span.offset(base),
             },
+            Self::InvalidSegmentTag { tag, offset } => Self::InvalidSegmentTag {
+                tag,
+                offset: offset.map(|o| o.saturating_add(base)),
+            },
             other => other,
         }
     }
@@ -1246,8 +1317,8 @@ impl EdifactError {
             Self::InvalidText { .. } => "E003",
             Self::MessageCountMismatch { .. } => "E004",
             Self::SegmentCountMismatch { .. } => "E005",
-            Self::InvalidSegmentTag(_) => "E006",
-            Self::InvalidUna => "E007",
+            Self::InvalidSegmentTag { .. } => "E006",
+            Self::InvalidUna { .. } => "E007",
             Self::MissingRequiredElement { .. } => "E008",
             Self::InvalidUtf8 => "E009",
             Self::Io(_) => "E010",
@@ -1302,6 +1373,8 @@ impl EdifactError {
             Self::UnsupportedSyntaxVersion { .. } => "E059",
             Self::InvalidDateTime { .. } => "E060",
             Self::EmptyGroup { .. } => "E061",
+            Self::UnsupportedCharacterEncoding { .. } => "E062",
+            Self::RepertoireNotInSyntaxVersion { .. } => "E063",
             // E062–E065 are reserved; never reuse them for anything else.
             Self::ActionNotPermitted { .. } => "E066",
             Self::InvalidContrlIdentifier { .. } => "E067",
@@ -1311,6 +1384,92 @@ impl EdifactError {
             Self::InvalidGroupSchema { .. } => "E071",
             Self::WriterPoisoned { .. } => "E072",
             Self::InvalidContrlInput { .. } => "E073",
+        }
+    }
+
+    /// The byte offset where the fault starts, when the error knows one: its
+    /// `offset`, or the start of its `span`. `None` for errors about no single
+    /// position (a missing segment, a caller definition, I/O).
+    ///
+    /// Offsets are absolute in the input given to the parser.
+    ///
+    /// ```
+    /// let err = edifact::from_bytes(b"BGM+220'NAD+BY?")
+    ///     .collect::<Result<Vec<_>, _>>()
+    ///     .unwrap_err();
+    /// assert_eq!(err.stable_code(), "E019");
+    /// assert_eq!(err.offset(), Some(14));
+    /// ```
+    #[must_use]
+    pub const fn offset(&self) -> Option<usize> {
+        match self {
+            Self::UnexpectedEof { offset, .. }
+            | Self::InvalidDelimiter { offset, .. }
+            | Self::InvalidText { offset, .. }
+            | Self::InvalidReleaseSequence { offset, .. }
+            | Self::SegmentTooLong { offset, .. }
+            | Self::UnexpectedDataToken { offset, .. }
+            | Self::LimitExceeded { offset, .. }
+            | Self::CharacterNotInRepertoire { offset, .. } => Some(*offset),
+            Self::InvalidSegmentTag { offset, .. } | Self::InvalidUna { offset } => *offset,
+            Self::MessageCountMismatch { span, .. }
+            | Self::SegmentCountMismatch { span, .. }
+            | Self::InvalidSegmentForMessage { span, .. }
+            | Self::InvalidElementCount { span, .. }
+            | Self::InvalidComponentCount { span, .. }
+            | Self::InvalidCodeValue { span, .. }
+            | Self::QualifierMismatch { span, .. }
+            | Self::ConditionalRequirementNotMet { span, .. }
+            | Self::DuplicateReference { span, .. }
+            | Self::EmptyMessage { span, .. }
+            | Self::PackageNotSupported { span, .. }
+            | Self::BlankDataElementValue { span, .. }
+            | Self::SegmentWithoutDataElements { span, .. }
+            | Self::TooManyRepetitions { span, .. }
+            | Self::InvalidCharacterType { span, .. }
+            | Self::DataElementTooLong { span, .. }
+            | Self::DataElementTooShort { span, .. }
+            | Self::TrailingSeparator { span, .. }
+            | Self::GroupsAndMessagesMixed { span, .. }
+            | Self::InsignificantCharacters { span, .. }
+            | Self::GroupCountMismatch { span, .. }
+            | Self::InteractiveSegmentNotSupported { span, .. }
+            | Self::SecuritySegmentNotSupported { span, .. }
+            | Self::ReservedServiceSegmentTag { span, .. }
+            | Self::DataAfterInterchangeTrailer { span, .. }
+            | Self::UnsupportedSyntaxVersion { span, .. }
+            | Self::RepertoireNotInSyntaxVersion { span, .. }
+            | Self::InvalidDateTime { span, .. }
+            | Self::EmptyGroup { span, .. }
+            | Self::SegmentNotPlaced { span, .. }
+            | Self::TooManySegmentOccurrences { span, .. }
+            | Self::TooManyGroupOccurrences { span, .. } => Some(span.start),
+            Self::MissingRequiredElement { .. }
+            | Self::MissingRequiredComponent { .. }
+            | Self::InvalidUtf8
+            | Self::Io(_)
+            | Self::MissingSegment { .. }
+            | Self::ValidationErrors { .. }
+            | Self::InterchangeTooLarge { .. }
+            | Self::InvalidEventSequence { .. }
+            | Self::InvalidElementPosition
+            | Self::IncompatibleReleaseScopes { .. }
+            | Self::InvalidFieldValue { .. }
+            | Self::UnrecognisedSyntaxIdentifier(_)
+            | Self::UnknownDataElement { .. }
+            | Self::AmbiguousDataElement { .. }
+            | Self::RepetitionSeparatorNotDeclared
+            | Self::NonFiniteNumber { .. }
+            | Self::CharacterRepertoireMismatch { .. }
+            | Self::UnsupportedCharset { .. }
+            | Self::UnsupportedCharacterEncoding { .. }
+            | Self::EmptyInterchange { .. }
+            | Self::SegmentLayoutMismatch { .. }
+            | Self::ActionNotPermitted { .. }
+            | Self::InvalidContrlIdentifier { .. }
+            | Self::InvalidContrlInput { .. }
+            | Self::InvalidGroupSchema { .. }
+            | Self::WriterPoisoned { .. } => None,
         }
     }
 
@@ -1330,8 +1489,10 @@ impl EdifactError {
             Self::InvalidReleaseSequence { .. } => {
                 Some("Release character must escape one following byte; trailing '?' is invalid")
             }
-            Self::InvalidSegmentTag(_) => Some("Segment tags must be 3 ASCII uppercase letters"),
-            Self::InvalidUna => Some(
+            Self::InvalidSegmentTag { .. } => {
+                Some("Segment tags must be 3 ASCII uppercase letters")
+            }
+            Self::InvalidUna { .. } => Some(
                 "UNA must be exactly 9 bytes: 'UNA' followed by 6 service characters, of which the active five must be distinct and non-whitespace",
             ),
             Self::MissingRequiredElement { .. } => {
@@ -1447,7 +1608,7 @@ impl EdifactError {
                 "Suppress the insignificant characters before sending: leading zeroes in a variable-length numeric value, trailing spaces in a variable-length text one",
             ),
             Self::UnrecognisedSyntaxIdentifier(_) => Some(
-                "UNB S001 DE 0001 must name a repertoire this crate recognises: UNOA-UNOK or UNOY",
+                "UNB S001 DE 0001 must name a repertoire this crate recognises: UNOA-UNOL, UNOW or UNOY",
             ),
             Self::ActionNotPermitted { .. } => Some(
                 "Permit the action code at that level in the ActionPolicy, or report the outcome the policy admits (for example a rejection instead of a receipt)",
@@ -1489,8 +1650,14 @@ impl EdifactError {
                 "Split the input at the end of each UNZ segment and parse every interchange on its own",
             ),
             Self::UnsupportedSyntaxVersion { .. } => {
-                Some("Declare syntax version 1, 2, 3 or 4 in UNB S001 DE 0002")
+                Some("Declare syntax version 1, 2, 3, 4 or X in UNB S001 DE 0002")
             }
+            Self::UnsupportedCharacterEncoding { .. } => Some(
+                "Ask the partner for UTF-8 (UNB S001 DE 0133 = 7) or the repertoire's single-byte default, or transcode the interchange before parsing",
+            ),
+            Self::RepertoireNotInSyntaxVersion { .. } => Some(
+                "Declare a syntax version that defines the repertoire (4 for UNOG-UNOL and UNOY), or a repertoire the version defines",
+            ),
             Self::InvalidDateTime { .. } => Some(
                 "Send a real calendar date (YYMMDD for syntax versions 1-3, CCYYMMDD for 4) and a time HHMM from 0000 to 2359",
             ),
@@ -1555,7 +1722,7 @@ impl EdifactError {
     fn help_text(&self) -> Option<Box<dyn std::fmt::Display + '_>> {
         match self {
             // Static text — no allocation needed.
-            Self::InvalidUna => Some(Box::new(
+            Self::InvalidUna { .. } => Some(Box::new(
                 "UNA segment must be exactly 9 bytes: 'UNA' + 6 service characters. See EDIFACT spec",
             )),
             Self::InvalidUtf8 => Some(Box::new(
@@ -1593,7 +1760,7 @@ impl EdifactError {
                 "UNT for message {message_ref} declares {expected} segment(s) but {actual} were found. \
                  Check the UNT segment count",
             ))),
-            Self::InvalidSegmentTag(tag) => Some(Box::new(format!(
+            Self::InvalidSegmentTag { tag, .. } => Some(Box::new(format!(
                 "Segment tag '{tag}' must be exactly 3 ASCII uppercase letters",
             ))),
             Self::MissingRequiredElement { tag, element_index } => Some(Box::new(format!(
@@ -1707,7 +1874,7 @@ impl EdifactError {
             ))),
             Self::UnrecognisedSyntaxIdentifier(id) => Some(Box::new(format!(
                 "Syntax identifier '{id}' is not a repertoire this crate recognises \
-                 (UNOA-UNOK, UNOY). Check UNB S001 DE 0001",
+                 (UNOA-UNOL, UNOW, UNOY). Check UNB S001 DE 0001",
             ))),
             Self::DuplicateReference { tag, reference, .. } => Some(Box::new(format!(
                 "Reference '{reference}' is used by more than one {tag} in this interchange; \
@@ -1892,7 +2059,20 @@ impl EdifactError {
                  interchanges and parse each on its own",
             ))),
             Self::UnsupportedSyntaxVersion { value, .. } => Some(Box::new(format!(
-                "Syntax version {value:?} is not supported: UNB S001 DE 0002 must be 1, 2, 3 or 4",
+                "Syntax version {value:?} is not supported: UNB S001 DE 0002 must be 1, 2, 3, 4 or X",
+            ))),
+            Self::UnsupportedCharacterEncoding {
+                syntax_identifier,
+                encoding,
+            } => Some(Box::new(format!(
+                "DE 0133 {encoding:?} declares an encoding of {syntax_identifier} this crate does                  not decode; only the single-byte default and UTF-8 (7) are read",
+            ))),
+            Self::RepertoireNotInSyntaxVersion {
+                syntax_identifier,
+                version,
+                ..
+            } => Some(Box::new(format!(
+                "{syntax_identifier} is not a DE 0001 value of syntax version {version}; the data                  is decoded anyway",
             ))),
             Self::InvalidDateTime {
                 tag,
@@ -1974,10 +2154,30 @@ mod tests {
                 EdifactError::UnexpectedDataToken { offset: 11 },
             ),
             (
-                EdifactError::InvalidSegmentTag("B?".to_owned()),
-                EdifactError::InvalidSegmentTag("B?".to_owned()),
+                EdifactError::InvalidSegmentTag {
+                    tag: "B?".to_owned(),
+                    offset: Some(1),
+                },
+                EdifactError::InvalidSegmentTag {
+                    tag: "B?".to_owned(),
+                    offset: Some(11),
+                },
             ),
-            (EdifactError::InvalidUna, EdifactError::InvalidUna),
+            (
+                EdifactError::InvalidSegmentTag {
+                    tag: "B?".to_owned(),
+                    offset: None,
+                },
+                EdifactError::InvalidSegmentTag {
+                    tag: "B?".to_owned(),
+                    offset: None,
+                },
+            ),
+            // A `UNA` is read once, at the head, never from a segment buffer.
+            (
+                EdifactError::InvalidUna { offset: Some(1) },
+                EdifactError::InvalidUna { offset: Some(1) },
+            ),
             (
                 EdifactError::LimitExceeded {
                     limit: "max_segments",
@@ -2202,8 +2402,8 @@ mod tests {
             E::InvalidReleaseSequence { .. } => 3,
             E::MessageCountMismatch { .. } => 4,
             E::SegmentCountMismatch { .. } => 5,
-            E::InvalidSegmentTag(..) => 6,
-            E::InvalidUna => 7,
+            E::InvalidSegmentTag { .. } => 6,
+            E::InvalidUna { .. } => 7,
             E::MissingRequiredElement { .. } => 8,
             E::MissingRequiredComponent { .. } => 9,
             E::InvalidUtf8 => 10,
@@ -2262,6 +2462,8 @@ mod tests {
             E::InvalidGroupSchema { .. } => 63,
             E::WriterPoisoned { .. } => 64,
             E::InvalidContrlInput { .. } => 65,
+            E::UnsupportedCharacterEncoding { .. } => 66,
+            E::RepertoireNotInSyntaxVersion { .. } => 67,
         }
     }
 
@@ -2284,8 +2486,11 @@ mod tests {
                 message_ref: h(),
                 span: Span::new(0, 1),
             },
-            E::InvalidSegmentTag(h()),
-            E::InvalidUna,
+            E::InvalidSegmentTag {
+                tag: h(),
+                offset: Some(1),
+            },
+            E::InvalidUna { offset: Some(0) },
             E::MissingRequiredElement {
                 tag: h(),
                 element_index: 1,
@@ -2393,6 +2598,15 @@ mod tests {
             },
             E::UnsupportedCharset {
                 syntax_identifier: h(),
+            },
+            E::UnsupportedCharacterEncoding {
+                syntax_identifier: h(),
+                encoding: h(),
+            },
+            E::RepertoireNotInSyntaxVersion {
+                syntax_identifier: h(),
+                version: crate::SyntaxVersion::V3,
+                span: Span::new(0, 1),
             },
             E::EmptyInterchange { control_ref: h() },
             E::EmptyMessage {

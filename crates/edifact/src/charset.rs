@@ -11,7 +11,7 @@
 //! **UTF-8 is not a superset of `UNOC`.** `UNOC` is ISO 8859-1, where `ü` is the
 //! single byte `0xFC` — which is not valid UTF-8. A German `ORDERS` carrying
 //! `Müller` is a perfectly conformant `UNOC` interchange, and decoding it as
-//! UTF-8 fails outright. The same holds for every `UNOD`…`UNOK` interchange.
+//! UTF-8 fails outright. The same holds for every `UNOD`…`UNOL` interchange.
 //!
 //! [`Charset`] converts those payloads to UTF-8 so the rest of the crate — which
 //! is UTF-8 throughout — can parse them:
@@ -87,7 +87,12 @@ pub enum Charset {
     UnoJ,
     /// `UNOK` — ISO 8859-9 (Latin-5, Turkish).
     UnoK,
-    /// `UNOY` — ISO 10646-1 / UTF-8. The identity transform for this crate.
+    /// `UNOL` — ISO 8859-15 (Latin-9): Latin-1 with `€`, `Š`, `š`, `Ž`, `ž`,
+    /// `Œ`, `œ` and `Ÿ`.
+    UnoL,
+    /// `UNOW` — ISO/IEC 10646 in UTF-8 (version 4 and `X`).
+    UnoW,
+    /// `UNOY` — ISO/IEC 10646 in UTF-8. The identity transform for this crate.
     UnoY,
 }
 
@@ -138,6 +143,8 @@ impl Charset {
             "UNOI" => Self::UnoI,
             "UNOJ" => Self::UnoJ,
             "UNOK" => Self::UnoK,
+            "UNOL" => Self::UnoL,
+            "UNOW" => Self::UnoW,
             "UNOY" => Self::UnoY,
             "UNOX" | "KECA" => {
                 return Err(EdifactError::UnsupportedCharset {
@@ -165,31 +172,36 @@ impl Charset {
             Self::UnoI => "UNOI",
             Self::UnoJ => "UNOJ",
             Self::UnoK => "UNOK",
+            Self::UnoL => "UNOL",
+            Self::UnoW => "UNOW",
             Self::UnoY => "UNOY",
         }
     }
 
     /// `true` when the payload is already UTF-8 and needs no transcoding.
     ///
-    /// True for `UNOY`, and for `UNOA`/`UNOB` whose repertoires are ASCII
-    /// subsets — a conformant payload in either is valid UTF-8 unchanged.
+    /// True for `UNOW` and `UNOY`, and for `UNOA`/`UNOB` whose repertoires are
+    /// ASCII subsets — a conformant payload in either is valid UTF-8 unchanged.
     #[must_use]
     pub const fn is_utf8(self) -> bool {
-        matches!(self, Self::UnoY | Self::UnoA | Self::UnoB)
+        matches!(self, Self::UnoW | Self::UnoY | Self::UnoA | Self::UnoB)
+    }
+
+    /// Whether the repertoire is all of ISO/IEC 10646 (`UNOW`, `UNOY`).
+    pub(crate) const fn is_universal(self) -> bool {
+        matches!(self, Self::UnoW | Self::UnoY)
     }
 
     /// How this repertoire maps bytes `0x80..=0xFF`.
     ///
-    /// Modelled explicitly rather than as an `Option<table>`: "no table" is true
-    /// of both the ASCII subsets — where nothing above `0x7F` exists at all — and
-    /// of ISO 8859-1, where the code point *is* the byte. Collapsing the two let
-    /// a `UNOA` writer happily emit `0xFC` for `ü`.
+    /// Three cases, not an `Option<table>`: the ASCII subsets have nothing
+    /// above `0x7F`, while in ISO 8859-1 the code point *is* the byte.
     const fn high_half(self) -> HighHalf {
         match self {
             // Level A and level B are subsets of ASCII: the high half is empty.
             Self::UnoA | Self::UnoB => HighHalf::None,
             // UTF-8 is not a single-byte encoding; the byte-wise path never runs.
-            Self::UnoY => HighHalf::None,
+            Self::UnoW | Self::UnoY => HighHalf::None,
             // ISO 8859-1 maps every byte to the code point of the same value.
             Self::UnoC => HighHalf::Identity,
             Self::UnoD => HighHalf::Table(&UNOD_HIGH),
@@ -200,6 +212,7 @@ impl Charset {
             Self::UnoI => HighHalf::Table(&UNOI_HIGH),
             Self::UnoJ => HighHalf::Table(&UNOJ_HIGH),
             Self::UnoK => HighHalf::Table(&UNOK_HIGH),
+            Self::UnoL => HighHalf::Table(&UNOL_HIGH),
         }
     }
 
@@ -249,7 +262,7 @@ impl Charset {
     /// Whether `ch` is in this repertoire.
     ///
     /// This is the strict ISO 9735 rule, and it is *not* applied while decoding —
-    /// see the module documentation. `UNOY` permits every `char`.
+    /// see the module documentation. `UNOW` and `UNOY` permit every `char`.
     ///
     /// # Example
     ///
@@ -266,7 +279,7 @@ impl Charset {
     #[must_use]
     pub fn permits(self, ch: char) -> bool {
         match self {
-            Self::UnoY => true,
+            Self::UnoW | Self::UnoY => true,
             Self::UnoA => {
                 ch.is_ascii_uppercase()
                     || ch.is_ascii_digit()
@@ -290,7 +303,7 @@ impl Charset {
     /// `None` when every character is permitted.
     #[must_use]
     pub fn first_violation(self, text: &str) -> Option<(usize, char)> {
-        if self == Self::UnoY {
+        if self.is_universal() {
             return None;
         }
         text.char_indices().find(|&(_, ch)| !self.permits(ch))
@@ -351,7 +364,7 @@ impl Charset {
     /// [`EdifactError::CharacterNotInRepertoire`] for the first character the
     /// repertoire cannot carry.
     pub fn encode(self, text: &str) -> Result<Cow<'_, [u8]>, EdifactError> {
-        if text.is_ascii() || self == Self::UnoY {
+        if text.is_ascii() || self.is_universal() {
             return Ok(Cow::Borrowed(text.as_bytes()));
         }
         let mut out = Vec::with_capacity(text.len());
@@ -398,7 +411,7 @@ impl Charset {
     ///
     /// This is the streaming counterpart of
     /// [`transcode_to_utf8`][Self::transcode_to_utf8]: memory stays one buffer
-    /// (see below) instead of the whole `UNOC`…`UNOK` interchange.
+    /// (see below) instead of the whole `UNOC`…`UNOL` interchange.
     ///
     /// Every byte is transcoded, a leading byte order mark included;
     /// [`decode_reader`] keeps the interchange prologue verbatim.
@@ -635,8 +648,13 @@ const SNIFF_PROBE_BYTES: usize = 4096;
 
 /// What a sniff over the head of an interchange found.
 enum Sniff {
-    /// `UNB` names `charset`; the first `prologue` bytes are prologue.
-    Found { charset: Charset, prologue: usize },
+    /// `UNB` names `charset`, whose payload `decoder` decodes (DE 0133); the
+    /// first `prologue` bytes are prologue.
+    Found {
+        charset: Charset,
+        decoder: Charset,
+        prologue: usize,
+    },
     /// No `UNB`: the input is a fragment, a bare message or only prologue.
     NoUnb,
     /// The head seen so far is prologue (or `UNA` and whitespace) past the
@@ -696,23 +714,52 @@ fn sniff(input: &[u8], complete: bool) -> Result<Sniff, EdifactError> {
         };
     }
     let start = pos + 4;
+    // S001 ends at the element separator; DE 0133 is its fourth component.
     let end = match window[start..]
         .iter()
-        .position(|&b| b == ssa.component_sep || b == ssa.element_sep || b == ssa.segment_term)
+        .position(|&b| b == ssa.element_sep || b == ssa.segment_term)
     {
         Some(i) => start + i,
         None if cut => return Err(sniff_window_exceeded(start)),
         None => window.len(),
     };
-    let identifier = std::str::from_utf8(&window[start..end])
+    let s001 = std::str::from_utf8(&window[start..end])
         .map_err(|_| EdifactError::InvalidText { offset: start })?;
+    let mut components = s001.split(char::from(ssa.component_sep));
+    let identifier = components.next().unwrap_or("");
     if identifier.is_empty() {
         return Ok(Sniff::NoUnb);
     }
+    let charset = Charset::from_syntax_identifier(identifier)?;
+    let encoding = components.nth(2).unwrap_or("");
     Ok(Sniff::Found {
-        charset: Charset::from_syntax_identifier(identifier)?,
+        charset,
+        decoder: charset.decoder_for(encoding)?,
         prologue,
     })
+}
+
+impl Charset {
+    /// The repertoire that decodes this one's payload under DE 0133
+    /// `encoding` (empty when absent).
+    ///
+    /// | DE 0133 | `UNOA`–`UNOL` | `UNOW`, `UNOY` |
+    /// |---|---|---|
+    /// | absent | single-byte default | UTF-8 |
+    /// | `1`, `2` | single-byte default | refused |
+    /// | `7` | UTF-8 | UTF-8 |
+    /// | other | refused | refused |
+    pub(crate) fn decoder_for(self, encoding: &str) -> Result<Self, EdifactError> {
+        match encoding {
+            "" => Ok(self),
+            "1" | "2" if !self.is_universal() => Ok(self),
+            "7" => Ok(Self::UnoW),
+            _ => Err(EdifactError::UnsupportedCharacterEncoding {
+                syntax_identifier: self.syntax_identifier().to_owned(),
+                encoding: encoding.to_owned(),
+            }),
+        }
+    }
 }
 
 /// The refusal for a syntax identifier outside the sniff window.
@@ -791,8 +838,10 @@ pub fn decode_reader<R: Read>(
     let seen = head.len();
     let mut decoding = Charset::UnoY.decoding_reader(std::io::Cursor::new(head).chain(reader));
     match sniffed {
-        Sniff::Found { charset, prologue } => {
-            decoding.charset = charset;
+        Sniff::Found {
+            decoder, prologue, ..
+        } => {
+            decoding.charset = decoder;
             decoding.verbatim = prologue;
         }
         // Nothing declares a repertoire; pass the bytes through.
@@ -809,8 +858,11 @@ pub fn decode_reader<R: Read>(
 /// Decode a whole interchange to UTF-8, reading the repertoire from its own `UNB`.
 ///
 /// The one call to reach for when handling third-party EDIFACT: it is a no-op
-/// (and copies nothing) for ASCII and `UNOY` input, and converts `UNOC`…`UNOK`
+/// (and copies nothing) for ASCII and UTF-8 input, and converts `UNOC`…`UNOL`
 /// payloads that the rest of the crate would otherwise reject as invalid UTF-8.
+/// `UNB` S001 DE 0133 decides the encoding: `7` is UTF-8 whatever the
+/// repertoire, and an encoding this crate does not decode is refused with
+/// [`EdifactError::UnsupportedCharacterEncoding`].
 ///
 /// The prologue (byte order mark and whitespace) is kept verbatim, so spans of
 /// an ASCII payload equal those [`from_bytes`][crate::from_bytes] reports for the
@@ -821,10 +873,13 @@ pub fn decode_reader<R: Read>(
 ///
 /// As [`sniff_charset`] and [`Charset::decode`]; offsets index `input`.
 pub fn decode_interchange(input: &[u8]) -> Result<Cow<'_, [u8]>, EdifactError> {
-    let Sniff::Found { charset, prologue } = sniff(input, true)? else {
+    let Sniff::Found {
+        decoder, prologue, ..
+    } = sniff(input, true)?
+    else {
         return Ok(Cow::Borrowed(input));
     };
-    transcode_after_prologue(input, charset, prologue)
+    transcode_after_prologue(input, decoder, prologue)
 }
 
 /// [`decode_interchange`] as the decoding parse entry points apply it.
@@ -834,9 +889,9 @@ pub fn decode_interchange(input: &[u8]) -> Result<Cow<'_, [u8]>, EdifactError> {
 /// paths report the same first error.
 pub(crate) fn decode_for_parse(input: &[u8]) -> Result<Cow<'_, [u8]>, EdifactError> {
     match sniff(input, true)? {
-        Sniff::Found { charset, prologue } if !charset.is_utf8() => {
-            transcode_after_prologue(input, charset, prologue)
-        }
+        Sniff::Found {
+            decoder, prologue, ..
+        } if !decoder.is_utf8() => transcode_after_prologue(input, decoder, prologue),
         _ => Ok(Cow::Borrowed(input)),
     }
 }
@@ -951,4 +1006,21 @@ static UNOK_HIGH: [u16; 96] = [
     0x00DC, 0x0130, 0x015E, 0x00DF, 0x00E0, 0x00E1, 0x00E2, 0x00E3, 0x00E4, 0x00E5, 0x00E6, 0x00E7,
     0x00E8, 0x00E9, 0x00EA, 0x00EB, 0x00EC, 0x00ED, 0x00EE, 0x00EF, 0x011F, 0x00F1, 0x00F2, 0x00F3,
     0x00F4, 0x00F5, 0x00F6, 0x00F7, 0x00F8, 0x00F9, 0x00FA, 0x00FB, 0x00FC, 0x0131, 0x015F, 0x00FF,
+];
+
+/// ISO 8859-15 (Latin-9), `0xA0..=0xFF`: ISO 8859-1 except eight slots.
+#[rustfmt::skip]
+static UNOL_HIGH: [u16; 96] = [
+    0x00A0, 0x00A1, 0x00A2, 0x00A3, 0x20AC, 0x00A5, 0x0160, 0x00A7,
+    0x0161, 0x00A9, 0x00AA, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x00AF,
+    0x00B0, 0x00B1, 0x00B2, 0x00B3, 0x017D, 0x00B5, 0x00B6, 0x00B7,
+    0x017E, 0x00B9, 0x00BA, 0x00BB, 0x0152, 0x0153, 0x0178, 0x00BF,
+    0x00C0, 0x00C1, 0x00C2, 0x00C3, 0x00C4, 0x00C5, 0x00C6, 0x00C7,
+    0x00C8, 0x00C9, 0x00CA, 0x00CB, 0x00CC, 0x00CD, 0x00CE, 0x00CF,
+    0x00D0, 0x00D1, 0x00D2, 0x00D3, 0x00D4, 0x00D5, 0x00D6, 0x00D7,
+    0x00D8, 0x00D9, 0x00DA, 0x00DB, 0x00DC, 0x00DD, 0x00DE, 0x00DF,
+    0x00E0, 0x00E1, 0x00E2, 0x00E3, 0x00E4, 0x00E5, 0x00E6, 0x00E7,
+    0x00E8, 0x00E9, 0x00EA, 0x00EB, 0x00EC, 0x00ED, 0x00EE, 0x00EF,
+    0x00F0, 0x00F1, 0x00F2, 0x00F3, 0x00F4, 0x00F5, 0x00F6, 0x00F7,
+    0x00F8, 0x00F9, 0x00FA, 0x00FB, 0x00FC, 0x00FD, 0x00FE, 0x00FF,
 ];

@@ -8,7 +8,7 @@ use edifact::{
 const ID: MessageIdentifier<'static> = MessageIdentifier::new("1", "ORDERS", "D", "96A", "UN");
 
 fn v4() -> ServiceStringAdvice {
-    ServiceStringAdvice::for_syntax_version(Some(4))
+    ServiceStringAdvice::for_syntax_version(Some(edifact::SyntaxVersion::V4))
 }
 
 fn repeating() -> Segment<'static> {

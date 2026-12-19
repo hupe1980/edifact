@@ -411,6 +411,23 @@ What the scan guarantees:
   reference means no address at all. An invalid `UNA`, an unterminated final
   segment, an overlong segment or an exceeded limit ends the scan, and
   `is_complete()` is then `false`.
+- **Every fault in one call.** `fault_locations()` returns the parse faults;
+  when every segment parses, it returns the envelope findings instead: control
+  counts and references, missing or empty units, service-segment values.
+  Counts over an interchange with an unreadable segment prove nothing, so a
+  scan with faults reports only its faults.
+
+```rust
+use edifact::{RecoveredInterchange, RecoveryConfig};
+
+// Every segment parses; UNT counts 9 segments where there are 3.
+let raw = b"UNB+UNOC:3+S+R+260101:0900+IC1'\
+            UNH+1+ORDERS:D:96A:UN'BGM+220'UNT+9+1'UNZ+1+IC1'";
+let recovered = RecoveredInterchange::scan(raw, &RecoveryConfig::default());
+let location = &recovered.fault_locations()[0];
+assert_eq!(location.error().code(), "29"); // control count does not match
+assert_eq!(location.service_segment(), Some("UNT"));
+```
 
 Errors that carry no position — `MissingRequiredElement`,
 `MissingRequiredComponent`, `InvalidFieldValue`, `MissingSegment` — are placed
@@ -439,8 +456,9 @@ change.
 
 `ContrlSubject::recovered` and `Contrl::from_locations` turn the scan into the
 `CONTRL` itself: addressed from the recovered `UNB`, every location rejecting
-its level, under the same options as `from_report_with`. Locations from another
-layer — `locate` of a typed-layer error — are appended to `fault_locations()`:
+its level, under the same options as `from_report_with`. Faults your own
+layers find (a guide, a directory) are placed with `locate` and appended to
+`fault_locations()`:
 
 ```rust
 use edifact::contrl::{Contrl, ContrlOptions, ContrlSubject, RejectionScope};

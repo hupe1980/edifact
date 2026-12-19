@@ -6,14 +6,15 @@
 [![license](https://img.shields.io/crates/l/edifact.svg)](#license)
 [![MSRV](https://img.shields.io/badge/rust-1.88%2B-blue.svg)](#msrv-and-edition)
 
-**EDIFACT (ISO 9735) for Rust** — zero-copy parsing, typed derive macros,
-layered validation, and a writer that cannot forge an envelope. Bounded by
-default against hostile input.
+**EDIFACT (ISO 9735) for Rust and Python** — zero-copy and sans-I/O parsing,
+typed derive macros, layered validation, and a writer that cannot forge an
+envelope. Bounded by default against hostile input.
 
 📖 **[Guides](https://hupe1980.github.io/edifact/docs/)** ·
 🦀 **[API reference](https://docs.rs/edifact)** ·
 🔐 **[Threat model](crates/edifact/THREAT_MODEL.md)** ·
-📦 **[crates.io](https://crates.io/crates/edifact)**
+📦 **[crates.io](https://crates.io/crates/edifact)** ·
+🐍 **[PyPI](https://pypi.org/project/edifact/)**
 
 ---
 
@@ -30,8 +31,34 @@ cargo add edifact --features diagnostics   # miette-powered error rendering
 cargo add edifact --features serde         # Serialize/Deserialize on reports
 cargo add edifact --features dtm           # DTM date/time codec (UNCL 2379), no dependencies
 cargo add edifact --features dtm-time      # dtm plus conversions to the `time` crate
+cargo add edifact --dev --features faults  # one wrong interchange per fault, for testing a receiver
 cargo add edifact --no-default-features    # core parse, write and validate only
 ```
+
+### Python
+
+```bash
+pip install edifact
+```
+
+The same engine, limits and error codes, with wheels for Linux, macOS and
+Windows (Python 3.11+):
+
+```python
+from datetime import datetime
+
+import edifact
+
+received = (
+    b"UNB+UNOC:3+SENDER+RECEIVER+260101:0900+IC1'"
+    b"UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'UNT+9+1'UNZ+1+IC1'"
+)
+assert edifact.parse(received).messages[0][1][1] == "PO1"
+reply = edifact.acknowledge(received, control_ref="ACK1", prepared=datetime(2026, 1, 1, 9, 30))
+assert b"UCM+1+ORDERS:D:96A:UN+4+29+UNT'" in reply  # the UNT count is wrong
+```
+
+See the [Python guide](https://hupe1980.github.io/edifact/docs/python/).
 
 ## Quick start
 
@@ -50,6 +77,27 @@ assert_eq!(bgm.element_str(1), Some("PO-4711"));  // document number
 
 // Look up by tag and qualifier (element 0).
 assert_eq!(segments.qualified_value("NAD", "BY", 1, 0), Some("4000001"));
+# Ok::<(), edifact::EdifactError>(())
+```
+
+Bytes that arrive in pieces — a socket, an HTTP body, an async runtime — go to
+a `FeedParser`, which does no I/O and hands out each segment once its bytes are
+complete:
+
+```rust
+use edifact::FeedParser;
+
+let mut parser = FeedParser::new();
+let mut tags = Vec::new();
+for chunk in [&b"UNH+1+ORDERS:D:11A:UN'BG"[..], b"M+220+PO-4711+9'UNT+3+1'"] {
+    for segment in parser.feed(chunk) {
+        tags.push(segment?.tag);
+    }
+}
+for segment in parser.finish() {
+    tags.push(segment?.tag);
+}
+assert_eq!(tags, ["UNH", "BGM", "UNT"]);
 # Ok::<(), edifact::EdifactError>(())
 ```
 
@@ -118,19 +166,21 @@ Where hand-rolled EDIFACT code usually goes wrong, `edifact` takes a position
 |---|---|
 | **One segment type, borrowed or owned** | `Segment<'a>` holds `Cow` text: `from_bytes` borrows, `from_reader` owns (`OwnedSegment` = `Segment<'static>`). One API serves both. |
 | **Zero-copy by default** | `from_bytes` allocates each segment's element vector once and copies a value only where a release escape was resolved. The [allocation budget](https://hupe1980.github.io/edifact/docs/performance/) is enforced by tests. |
-| **Refuses to guess** | The slice and reader paths return the same `Result` for every input, however it is chunked. The decoding paths read the repertoire from `UNB` and refuse an unknown one instead of assuming UTF-8. |
+| **Refuses to guess** | The slice and reader paths return the same `Result` for every input, however it is chunked, and agree with a reference decoder written separately from ISO 9735-1. The decoding paths read the repertoire from `UNB` and refuse an unknown one instead of assuming UTF-8. |
+| **Sans-I/O** | `FeedParser` takes bytes as they arrive and hands out each segment they complete, so tokio, asyncio, trio or a callback can parse without a runtime dependency or a blocking thread. Its answer equals `from_bytes` for every split of the input, fuzzed with random splits. |
 | **Bounded by default** | 64 KiB per segment, 16 MiB per message, 256 MiB per input; a message window holds at most 128 × its bytes. A limit is an error (`E036`), never a quiet end of input. `ReaderConfig::unbounded()` opts out for trusted input. Error text escapes control and bidi characters. |
 | **Interchanges are built, not assembled** | One typed `InterchangeHeader` is parsed and written. `InterchangeBuilder` and `Writer` compute `UNZ`; `MessageBuilder` and `MessageWriter` compute `UNT`. No trailing empty element or component is written. |
 | **An honest writer** | A message dropped without `finish()` gets no `UNT`; after a failed write the writer is poisoned and every later call returns `E072`. Refusals write nothing. |
-| **The envelope is checked against the standard** | Structure, reference pairing and all control counts; every service-segment value against its ISO 9735-10 representation for syntax versions 1–4; S004 as a real date and time; interactive, security and trailing segments refused by name. |
+| **The envelope is checked against the standard** | Structure, reference pairing and all control counts; every service-segment value against its ISO 9735-10 representation for syntax versions 1–4 and `X`; S004 as a real date and time; interactive, security and trailing segments refused by name. |
+| **Tested against wrong input** | Feature `faults`: one deliberately wrong interchange per fault the bytes can carry, with its stable code, offset, DE 0085 code and `CONTRL` level, asserted by the test suite. The same cases are files plus JSON for receivers in any language. |
 | **`CONTRL` from the report** | The acknowledgement is built from the validation report, so it cannot disagree with what you found. Each finding lands at the lowest level that can locate it and carry its code (ISO 9735-10). A broken interchange, faults another checker found, or decisions stored for later go through the same rules as typed, checked locations. |
 | **Layered validation** | Envelope, syntax, charset, structure, code-list and profile checks write into one report with stable codes, byte spans and rule IDs. |
 | **Representations enforced** | `an..35`, `n8`, `a1`: length in characters, not bytes (§6); a numeric length excludes sign, decimal mark and exponent (§10). Version-dependent positions (S004 DE 0017 `n6`/`n8`) are checked per version. |
 | **Identifiers, not indices** | Address a field by its data element identifier. The derive resolves it at compile time, so a stale identifier fails the build. `SegmentLayout::audit` checks a hand-written layout against a corpus. |
 | **Repetitions survive the round trip** | The repetition separator splits an element into occurrences (§8.7), from `UNA` or the `UNB` syntax version; `#[edifact(repeat)]` maps them onto a `Vec<T>`. |
 | **Dates by format code** | Feature `dtm`: decode, compare and build `DTM` values for 17 UNCL 2379 codes; `dtm-time` converts to `time`. |
-| **Character sets decoded, not assumed** | `decode_interchange` reads the repertoire from `UNB` S001 and transcodes `UNOA`–`UNOK`/`UNOY`, borrowing when the payload is ASCII. |
-| **No `unsafe`** | `#![deny(unsafe_code)]`; property and fuzz tests over parse, write and validate. A [threat model](crates/edifact/THREAT_MODEL.md) lists each threat with its test evidence. |
+| **Character sets decoded, not assumed** | `decode_interchange` reads the repertoire and DE 0133 encoding from `UNB` S001 and transcodes `UNOA`–`UNOL`/`UNOW`/`UNOY`, borrowing when the payload is UTF-8 already. An encoding it cannot decode is refused, never guessed. |
+| **No `unsafe`** | `#![forbid(unsafe_code)]` in both crates; property and fuzz tests over parse, write and validate. A [threat model](crates/edifact/THREAT_MODEL.md) lists each threat with its test evidence. |
 
 ### Addressing a field by identifier
 
@@ -171,20 +221,22 @@ Their Rust snippets are doctests: compiled and run, except `no_run` blocks
 | Guide | |
 |---|---|
 | [Getting Started](https://hupe1980.github.io/edifact/docs/getting-started/) | Install, first parse, feature flags |
+| [Python](https://hupe1980.github.io/edifact/docs/python/) | The `edifact` package on PyPI: read, validate, acknowledge, build, typed segments |
 | [Core Concepts](https://hupe1980.github.io/edifact/docs/core-concepts/) | Wire format, UNA, release characters, repetitions, Rust type mapping |
-| [Character Sets](https://hupe1980.github.io/edifact/docs/character-sets/) | `UNOA`–`UNOK`/`UNOY` decoding, encoding, and repertoire validation |
+| [Character Sets](https://hupe1980.github.io/edifact/docs/character-sets/) | `UNOA`–`UNOL`/`UNOW`/`UNOY` decoding, encoding, and repertoire validation |
 | [Parsing](https://hupe1980.github.io/edifact/docs/parsing/) | Entry points, byte spans, and the `ReaderConfig` budgets |
 | [Writing](https://hupe1980.github.io/edifact/docs/writing/) | `Writer`, interchange and message builders, escaping, custom UNA, repeating elements |
 | [Dates and Times](https://hupe1980.github.io/edifact/docs/dates-and-times/) | `DTM` values by UNCL 2379 format code: decode, compare, build, validate, `time` conversions |
 | [Typed Derive](https://hupe1980.github.io/edifact/docs/typed-derive/) | Every derive attribute, including identifier-addressed fields |
-| [Streaming](https://hupe1980.github.io/edifact/docs/streaming/) | Reader iterators, message windows, typed extraction |
+| [Streaming](https://hupe1980.github.io/edifact/docs/streaming/) | Reader iterators, the feed parser, message windows, typed extraction |
 | [Validation](https://hupe1980.github.io/edifact/docs/validation/) | `Validator`, `ValidationContext`, the validation layers (envelope, syntax, charset, structure, code list, profile) |
 | [Segment Groups](https://hupe1980.github.io/edifact/docs/segment-groups/) | Group trees, ordered groups, placements, group-scoped rules |
 | [CONTRL](https://hupe1980.github.io/edifact/docs/contrl/) | Acknowledgements and rejections from a validation report, a broken interchange or stored faults |
 | [Profile Packs](https://hupe1980.github.io/edifact/docs/profile-packs/) | Authoring, composing, and filtering business rules |
 | [Diagnostics](https://hupe1980.github.io/edifact/docs/diagnostics/) | `miette` integration |
-| [Async Integration](https://hupe1980.github.io/edifact/docs/async-integration/) | Bridging to `tokio` |
-| [Error Reference](https://hupe1980.github.io/edifact/docs/error-reference/) | Every stable code: `E001`–`E061`, `E066`–`E073` |
+| [Async Integration](https://hupe1980.github.io/edifact/docs/async-integration/) | `FeedParser` with async sources; blocking readers on `tokio` |
+| [Error Reference](https://hupe1980.github.io/edifact/docs/error-reference/) | Every stable code, `E001`–`E073` |
+| [Fault Catalogue](https://hupe1980.github.io/edifact/docs/fault-catalogue/) | Deliberately wrong interchanges with their guaranteed outcome, from Rust or any language |
 | [Performance](https://hupe1980.github.io/edifact/docs/performance/) | Allocation budget, memory bounds, benchmarks, tuning |
 
 The [threat model](crates/edifact/THREAT_MODEL.md) covers hostile input,
@@ -193,6 +245,25 @@ test evidence. Report vulnerabilities as described in [SECURITY.md](SECURITY.md)
 
 Runnable cookbooks: [`crates/edifact/examples/`](crates/edifact/examples), e.g.
 `cargo run --example cookbook_parse_map_validate_write`.
+
+## Status
+
+`edifact` is pre-1.0: a minor version may break the API, and every break has
+a migration note in the [CHANGELOG](CHANGELOG.md). What is in place, and what
+checks it:
+
+- **Coverage**: the ISO 9735 batch syntax, versions 1–4 and `X` (Part 11): parse, write,
+  validate, `CONTRL`. Interactive EDI and the security parts are not
+  implemented (see [Scope](#scope)).
+- **Faults**: every stable code the bytes can produce has a case in the
+  [fault catalogue](https://hupe1980.github.io/edifact/docs/fault-catalogue/),
+  asserted by the test suite.
+- **Parsing**: the slice and reader paths, and an independent reference
+  decoder, agree exhaustively over short inputs and over a million fuzzed
+  inputs per CI run.
+- **Safety**: `#![forbid(unsafe_code)]` in both crates; `cargo deny`, the MSRV
+  and cargo-semver-checks run in CI; the [threat model](crates/edifact/THREAT_MODEL.md)
+  names the test behind each claim.
 
 ## Scope
 

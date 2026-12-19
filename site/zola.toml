@@ -6,7 +6,7 @@
 base_url = "https://hupe1980.github.io/edifact"
 
 title = "edifact"
-description = "Zero-copy EDIFACT (ISO 9735) parsing, typed derive macros, layered validation and an envelope-computing writer for Rust. Bounded by default against hostile input."
+description = "EDIFACT (ISO 9735) parser, validator and writer for Rust and Python: zero-copy and sans-I/O parsing, typed derive macros, layered validation, CONTRL acknowledgements. Bounded by default against hostile input."
 default_language = "en"
 author = "hupe1980"
 

@@ -214,7 +214,7 @@ impl<W: Write> WriterEmitter<W> {
     /// The typed-serialization counterpart of
     /// [`Writer::with_charset`][crate::Writer::with_charset]. Without it a
     /// `#[derive(EdifactSerialize)]` struct goes out as UTF-8, which a
-    /// `UNOC`…`UNOK` partner reads as mojibake (`ü` becomes two characters)
+    /// `UNOC`…`UNOL` partner reads as mojibake (`ü` becomes two characters)
     /// rather than as an error.
     ///
     /// # Example
@@ -541,7 +541,10 @@ mod tests {
     fn refused_tag_does_not_advance_state() {
         let mut e = WriterEmitter::new(Vec::new());
         let err = e.emit(EdifactEvent::start("bad")).unwrap_err();
-        assert!(matches!(err, EdifactError::InvalidSegmentTag(_)), "{err:?}");
+        assert!(
+            matches!(err, EdifactError::InvalidSegmentTag { .. }),
+            "{err:?}"
+        );
         e.emit(EdifactEvent::start("BGM")).unwrap();
         e.emit(EdifactEvent::EndSegment).unwrap();
         assert_eq!(e.finish().unwrap(), b"BGM'");

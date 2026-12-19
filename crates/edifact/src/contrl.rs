@@ -495,13 +495,13 @@ impl SyntaxError {
             E::InvalidElementCount { .. } | E::InvalidComponentCount { .. } => {
                 Self::TooManyConstituents
             }
-            E::UnrecognisedSyntaxIdentifier(_) | E::UnsupportedCharset { .. } => {
-                Self::CharacterSetNotSupported
-            }
+            E::UnrecognisedSyntaxIdentifier(_)
+            | E::UnsupportedCharset { .. }
+            | E::UnsupportedCharacterEncoding { .. } => Self::CharacterSetNotSupported,
             E::CharacterNotInRepertoire { .. } | E::InvalidText { .. } => Self::InvalidCharacters,
-            E::InvalidUna | E::InvalidDelimiter { .. } | E::InvalidReleaseSequence { .. } => {
-                Self::InvalidServiceCharacters
-            }
+            E::InvalidUna { .. }
+            | E::InvalidDelimiter { .. }
+            | E::InvalidReleaseSequence { .. } => Self::InvalidServiceCharacters,
             E::EmptyInterchange { .. } | E::EmptyMessage { .. } | E::EmptyGroup { .. } => {
                 Self::LowerLevelEmpty
             }
@@ -512,7 +512,9 @@ impl SyntaxError {
             | E::SecuritySegmentNotSupported { .. } => Self::EnvelopeFunctionalityNotSupported,
             E::ReservedServiceSegmentTag { .. } => Self::NotSupportedHere,
             E::DataAfterInterchangeTrailer { .. } => Self::InvalidOccurrenceOutsideMessage,
-            E::UnsupportedSyntaxVersion { .. } => Self::SyntaxVersionNotSupported,
+            E::UnsupportedSyntaxVersion { .. } | E::RepertoireNotInSyntaxVersion { .. } => {
+                Self::SyntaxVersionNotSupported
+            }
             E::InvalidDateTime { .. } => Self::InvalidValue,
             E::SegmentTooLong { .. } | E::DataElementTooLong { .. } => Self::DataElementTooLong,
             E::DataElementTooShort { .. } => Self::DataElementTooShort,
@@ -527,7 +529,7 @@ impl SyntaxError {
             E::TrailingSeparator { .. } => Self::TrailingSeparator,
             E::GroupsAndMessagesMixed { .. } => Self::GroupsAndMessagesMixed,
             E::InsignificantCharacters { .. } => Self::InvalidValue,
-            E::UnexpectedDataToken { .. } | E::InvalidSegmentTag(_) => {
+            E::UnexpectedDataToken { .. } | E::InvalidSegmentTag { .. } => {
                 Self::InvalidOccurrenceOutsideMessage
             }
             _ => Self::Unspecified,
@@ -1539,10 +1541,9 @@ impl Contrl {
     /// rules and options as [`from_report_with`](Self::from_report_with). No
     /// locations give the acknowledgement (`7`).
     ///
-    /// - An interchange that does not parse:
-    ///   [`ContrlSubject::recovered`] and
-    ///   [`RecoveredInterchange::fault_locations`], plus
-    ///   [`RecoveredInterchange::locate`] of any other error about the same input.
+    /// - Any interchange, parsing or not: [`ContrlSubject::recovered`] and
+    ///   [`RecoveredInterchange::fault_locations`] (parse and envelope faults),
+    ///   plus [`RecoveredInterchange::locate`] of what your own layers find.
     /// - Faults found by another checker: [`ContrlLocation::ucm`],
     ///   [`ucs`](ContrlLocation::ucs), [`ucd`](ContrlLocation::ucd), ….
     /// - Later, from stored values: subject and locations round-trip through
@@ -2897,7 +2898,10 @@ mod tests {
                 },
                 SyntaxError::CharacterSetNotSupported,
             ),
-            (E::InvalidUna, SyntaxError::InvalidServiceCharacters),
+            (
+                E::InvalidUna { offset: None },
+                SyntaxError::InvalidServiceCharacters,
+            ),
             (
                 E::EmptyInterchange {
                     control_ref: "IC1".to_owned(),

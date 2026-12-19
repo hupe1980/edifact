@@ -153,6 +153,13 @@ test-dtm:
 test-dtm-time:
     cargo test -p edifact --no-default-features --features dtm-time {{ locked }}
 
+# The fault catalogue alone; `faults` must add no crate to the dependency tree.
+test-faults:
+    cargo test -p edifact --no-default-features --features faults {{ locked }} --test fault_catalogue
+    cargo test -p edifact --no-default-features --features faults {{ locked }} --doc faults
+    diff <(cargo tree -p edifact -e normal --no-default-features --prefix none {{ locked }}) \
+         <(cargo tree -p edifact -e normal --no-default-features --features faults --prefix none {{ locked }})
+
 # Compile and run the cookbook examples.
 test-examples:
     cargo test -p edifact --all-features --examples {{ locked }}
@@ -162,7 +169,7 @@ build-benches:
     cargo test -p edifact --benches --no-run {{ locked }}
 
 # Every feature-matrix entry, in CI's order.
-feature-matrix: check test test-no-default test-all-features test-dtm test-dtm-time ui test-examples build-benches
+feature-matrix: check test test-no-default test-all-features test-dtm test-dtm-time test-faults ui test-examples build-benches
 
 # ── MSRV (the `msrv-check` CI job) ───────────────────────────────────────────
 
@@ -273,11 +280,14 @@ release-check: publish-check versions-match semver-check
 fuzz ITERATIONS="50000":
     BOLERO_RANDOM_ITERATIONS="{{ ITERATIONS }}" cargo test -p edifact --release --features dtm,serde --test bolero_harness {{ locked }}
 
-# The slice and reader paths agree on every input: the bolero parity targets
-# at CI depth, then the exhaustive sweep over short inputs (release: length <= 5).
+# The slice and reader paths agree on every input, and the parser agrees with
+# the ISO 9735 reference decoder: the bolero targets at CI depth, then the
+# exhaustive sweeps over short inputs (release: length <= 5).
 fuzz-parity ITERATIONS="1000000":
     BOLERO_RANDOM_ITERATIONS="{{ ITERATIONS }}" cargo test -p edifact --release --test bolero_harness {{ locked }} fuzz_parity
+    BOLERO_RANDOM_ITERATIONS="{{ ITERATIONS }}" cargo test -p edifact --release --test bolero_harness {{ locked }} fuzz_reference
     cargo test -p edifact --release --test parse_path_parity {{ locked }} exhaustive
+    cargo test -p edifact --release --test reference_decoder {{ locked }}
 
 # Resource bounds at the default limits (256 MiB streams) and the heap
 # factor, in release.
@@ -305,7 +315,15 @@ bench-compare FROM="main" TO="pr":
 # Benchmarks and the MSRV job are not included — see `ci-full`.
 
 [doc("Everything CI runs, on this toolchain.")]
-ci: fmt-check clippy concepts-check feature-matrix doc doc-docsrs deny release-check fuzz fuzz-parity test-release-limits
+ci: fmt-check clippy concepts-check feature-matrix doc doc-docsrs deny release-check fuzz fuzz-parity test-release-limits python python-sdist
+
+# The Python package: build in place, ruff, mypy strict, stubtest, pytest. Needs uv.
+python:
+    bash tools/python-check.sh
+
+# Build the Python source archive and install it alone; runs the documented examples.
+python-sdist:
+    bash tools/python-sdist.sh
 
 # `ci` plus the MSRV job and the benchmark smoke run: the full pre-release gate.
 ci-full: ci msrv bench-smoke

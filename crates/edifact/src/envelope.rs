@@ -19,7 +19,7 @@
 //! | A group opens with `UNG`, closes with `UNE`, holds a message, and is not nested | `E011`, `E015`, `E061` | ISO 9735-1:2002 §7.3 |
 //! | A message opens with `UNH`, closes with `UNT`, and has a body | `E011`, `E015`, `E043` | ISO 9735-1:2002 §7.4 |
 //! | Every `UNB`/`UNZ`/`UNG`/`UNE`/`UNH`/`UNT` position is present, of its class and length for the syntax version | `E008`, `E021`, `E048`–`E050` | ISO 9735-10:2002 §5.1.5–§5.3.5 |
-//! | `UNB` S001 DE 0002 is `1`–`4` | `E059` | ISO 9735-1:2002 §2 |
+//! | `UNB` S001 DE 0002 is `1`–`4` or `X` | `E059` | ISO 9735-1:2002 §2 |
 //! | `UNB`/`UNG` S004 is a calendar date and a 24-hour time | `E060` | ISO 9735-10:2002 §5.3.5, DE 0017/0019 |
 //! | `UNB` S001 DE 0001 names a defined character repertoire | `E031`, `E039` | ISO 9735-1:2002 §6 |
 //! | `UNZ`/`UNE`/`UNT` references repeat their header's | `E016` | ISO 9735-10:2002 §5.1.5, UNZ/UNE/UNT note 1 |
@@ -120,7 +120,7 @@ impl std::fmt::Display for InterchangeEnvelope {
             recipient = escape_control(&self.header.recipient.id),
             ctrl = escape_control(&self.header.control_ref),
             syntax = self.header.charset.syntax_identifier(),
-            ver = self.header.syntax_version.number(),
+            ver = self.header.syntax_version.code(),
         )
     }
 }
@@ -928,15 +928,16 @@ fn is_refused(seg: &Segment<'_>) -> bool {
 /// The syntax version `UNB` S001 DE 0002 declares, for selecting
 /// representations.
 ///
-/// `Ok(Some(1..=4))`; `Ok(None)` when DE 0002 is absent (its presence is the
-/// service check's finding); `Err(E059)` for any other value, syntax `X`
-/// included.
-pub(crate) fn syntax_version(unb: &Segment<'_>) -> Result<Option<u8>, EdifactError> {
+/// `Ok(Some(_))` for `1`–`4` and `X`; `Ok(None)` when DE 0002 is absent (its
+/// presence is the service check's finding); `Err(E059)` for any other value.
+pub(crate) fn syntax_version(
+    unb: &Segment<'_>,
+) -> Result<Option<crate::SyntaxVersion>, EdifactError> {
     let value = unb.component_str(0, 1).unwrap_or("");
     if value.is_empty() {
         return Ok(None);
     }
-    match crate::directory_validator::supported_syntax_version(value) {
+    match crate::SyntaxVersion::from_code(value) {
         Some(version) => Ok(Some(version)),
         None => Err(EdifactError::UnsupportedSyntaxVersion {
             value: value.to_owned(),
@@ -954,7 +955,10 @@ pub(crate) fn syntax_version(unb: &Segment<'_>) -> Result<Option<u8>, EdifactErr
 /// `E059` once for an unsupported DE 0002; presence, class and length of every
 /// `UNB`/`UNZ`/`UNG`/`UNE`/`UNH`/`UNT` position (ISO 9735-10:2002 §5); S004
 /// calendar validity; `E055`–`E057` for refused tags wherever they appear.
-fn check_service_segments(interchange: &[Segment<'_>], sink: &mut ErrorSink) -> Option<u8> {
+fn check_service_segments(
+    interchange: &[Segment<'_>],
+    sink: &mut ErrorSink,
+) -> Option<crate::SyntaxVersion> {
     let version = match syntax_version(&interchange[0]) {
         Ok(version) => version,
         Err(error) => {
@@ -991,7 +995,11 @@ fn check_service_segments(interchange: &[Segment<'_>], sink: &mut ErrorSink) -> 
 /// Checked only for a value that passed its representation check — the
 /// version's digit count — so a malformed value is reported once, as
 /// `E048`/`E049`/`E050`.
-pub(crate) fn check_s004(seg: &Segment<'_>, version: Option<u8>, out: &mut Vec<EdifactError>) {
+pub(crate) fn check_s004(
+    seg: &Segment<'_>,
+    version: Option<crate::SyntaxVersion>,
+    out: &mut Vec<EdifactError>,
+) {
     const S004: usize = 3;
     let Some(element) = seg.get_element(S004) else {
         return;
@@ -1000,7 +1008,7 @@ pub(crate) fn check_s004(seg: &Segment<'_>, version: Option<u8>, out: &mut Vec<E
     // finding; only a well-formed one is read as a date or a time.
     let digits = |v: &str, len: usize| v.len() == len && v.bytes().all(|b| b.is_ascii_digit());
     let date_valid = |v: &str| match version {
-        Some(4) => !digits(v, 8) || is_valid_ccyymmdd(v),
+        Some(version) if version.full_year() => !digits(v, 8) || is_valid_ccyymmdd(v),
         Some(_) => !digits(v, 6) || is_valid_yymmdd(v),
         None => (!digits(v, 6) || is_valid_yymmdd(v)) && (!digits(v, 8) || is_valid_ccyymmdd(v)),
     };
@@ -1134,11 +1142,18 @@ fn extract_interchange(
 
     // DE 0001 names a character repertoire, so `Charset` is the single source
     // of which values exist.
+    // DE 0133 must name an encoding this crate decodes (E062).
     let syntax_identifier = unb.component_str(0, 0).unwrap_or("");
-    if !syntax_identifier.is_empty()
-        && let Err(error) = crate::Charset::from_syntax_identifier(syntax_identifier)
-    {
-        sink.push(error);
+    if !syntax_identifier.is_empty() {
+        match crate::Charset::from_syntax_identifier(syntax_identifier) {
+            Err(error) => sink.push(error),
+            Ok(charset) => {
+                let encoding = unb.component_str(0, 3).unwrap_or("");
+                if let Err(error) = charset.decoder_for(encoding) {
+                    sink.push(error);
+                }
+            }
+        }
     }
 
     let control_ref = unb.component_str(4, 0).unwrap_or("");
@@ -1170,7 +1185,7 @@ fn extract_interchange(
 
 fn extract_content(
     inner: &[Segment<'_>],
-    version: Option<u8>,
+    version: Option<crate::SyntaxVersion>,
     sink: &mut ErrorSink,
 ) -> Result<(Vec<FunctionalGroupEnvelope>, Vec<MessageEnvelope>), EdifactError> {
     // A UNG as the first inner segment means the interchange uses functional
@@ -1216,7 +1231,7 @@ fn find_matching_une(segments: &[Segment<'_>], start: usize) -> Result<usize, Ed
 
 fn extract_with_groups(
     inner: &[Segment<'_>],
-    version: Option<u8>,
+    version: Option<crate::SyntaxVersion>,
     sink: &mut ErrorSink,
 ) -> Result<Vec<FunctionalGroupEnvelope>, EdifactError> {
     let mut groups: Vec<FunctionalGroupEnvelope> = Vec::new();
@@ -1354,7 +1369,7 @@ fn extract_with_groups(
 /// Extract `UNH`/`UNT` message pairs from a flat slice (no UNB/UNZ/UNG/UNE expected).
 fn extract_messages_flat(
     segments: &[Segment<'_>],
-    version: Option<u8>,
+    version: Option<crate::SyntaxVersion>,
     sink: &mut ErrorSink,
     seen_refs: &mut HashSet<String>,
 ) -> Result<Vec<MessageEnvelope>, EdifactError> {
@@ -1363,9 +1378,9 @@ fn extract_messages_flat(
     // `Option` carries the whole "are we inside a message" state, so the index
     // cannot be read while absent.
     let mut unh_idx: Option<usize> = None;
-    // DE 0074 is n..6 in syntax versions 1–3 and n..10 in version 4.
+    // DE 0074 is n..6 in syntax versions 1–3 and X, n..10 in version 4.
     let segment_count_digits = match version {
-        Some(1..=3) => 6,
+        Some(version) if !version.uses_v4_form("0074") => 6,
         _ => 10,
     };
 
@@ -1647,15 +1662,7 @@ mod tests {
             result.interchange.header.charset.syntax_identifier(),
             "UNOA"
         );
-        assert_eq!(
-            result
-                .interchange
-                .header
-                .syntax_version
-                .number()
-                .to_string(),
-            "3"
-        );
+        assert_eq!(result.interchange.header.syntax_version.code(), "3");
         assert_eq!(result.interchange.header.control_ref, "00001");
         assert_eq!(result.interchange.declared_unit_count, 1);
         assert_eq!(result.interchange.actual_unit_count, 1);
@@ -1719,15 +1726,7 @@ mod tests {
             result.interchange.header.charset.syntax_identifier(),
             "UNOA"
         );
-        assert_eq!(
-            result
-                .interchange
-                .header
-                .syntax_version
-                .number()
-                .to_string(),
-            "3"
-        );
+        assert_eq!(result.interchange.header.syntax_version.code(), "3");
         assert_eq!(
             result.interchange.header.prepared,
             crate::PreparationDateTime::from_two_digit_year(23, 4, 1, 9, 0).unwrap()
@@ -2311,10 +2310,10 @@ mod tests {
         // one it decodes must also be accepted in a `UNB`.
         for id in [
             "UNOA", "UNOB", "UNOC", "UNOD", "UNOE", "UNOF", "UNOG", "UNOH", "UNOI", "UNOJ", "UNOK",
-            "UNOY",
+            "UNOL", "UNOW", "UNOY",
         ] {
             let input = format!(
-                "UNB+{id}:3+S+R+200101:0900+1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO-001+9'UNT+3+1'UNZ+1+1'"
+                "UNB+{id}:4+S+R+20200101:0900+1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO-001+9'UNT+3+1'UNZ+1+1'"
             );
             let result = parse_and_validate(input.as_bytes());
             assert!(
@@ -2747,15 +2746,17 @@ mod tests {
     }
 
     #[test]
-    fn the_syntax_version_is_one_to_four() {
+    fn the_syntax_version_is_one_to_four_or_x() {
+        use crate::SyntaxVersion as V;
         let version = |input: &[u8]| syntax_version(&parse(input)[0]);
-        assert_eq!(version(b"UNB+UNOC:1+S+R+260101:0900+1'"), Ok(Some(1)));
-        assert_eq!(version(b"UNB+UNOC:4+S+R+20260101:0900+1'"), Ok(Some(4)));
+        assert_eq!(version(b"UNB+UNOC:1+S+R+260101:0900+1'"), Ok(Some(V::V1)));
+        assert_eq!(version(b"UNB+UNOC:4+S+R+20260101:0900+1'"), Ok(Some(V::V4)));
+        assert_eq!(version(b"UNB+UNOC:X+S+R+20260101:0900+1'"), Ok(Some(V::X)));
         assert_eq!(version(b"UNB+UNOC+S+R+260101:0900+1'"), Ok(None));
         assert_eq!(
-            version(b"UNB+UNOC:X+S+R+260101:0900+1'"),
+            version(b"UNB+UNOC:x+S+R+260101:0900+1'"),
             Err(EdifactError::UnsupportedSyntaxVersion {
-                value: "X".into(),
+                value: "x".into(),
                 span: Span::new(9, 10),
             })
         );

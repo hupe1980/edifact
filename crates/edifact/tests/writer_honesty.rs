@@ -148,7 +148,7 @@ fn session_with_una_exotic() -> Vec<u8> {
 }
 
 fn session_service_string_advice() -> Vec<u8> {
-    let ssa = ServiceStringAdvice::for_syntax_version(Some(4));
+    let ssa = ServiceStringAdvice::for_syntax_version(Some(edifact::SyntaxVersion::V4));
     let mut w = Writer::with_service_string_advice(Vec::new(), ssa).unwrap();
     w.write_segment(&Segment::new(
         "RFF",
@@ -637,7 +637,7 @@ fn refusal_does_not_poison() {
         let mut w = Writer::new(Vec::new()).with_charset(Charset::UnoC);
         assert!(matches!(
             w.write_simple("bgm", &["220"]),
-            Err(EdifactError::InvalidSegmentTag(_))
+            Err(EdifactError::InvalidSegmentTag { .. })
         ));
         assert!(matches!(
             w.write_segment(&Segment::new(
@@ -660,7 +660,7 @@ fn refusal_does_not_poison() {
             .unwrap();
         assert!(matches!(
             msg.write_elements("bad", elements!["1"]),
-            Err(EdifactError::InvalidSegmentTag(_))
+            Err(EdifactError::InvalidSegmentTag { .. })
         ));
         msg.write_simple("BGM", &["220"]).unwrap();
         msg.finish().unwrap();

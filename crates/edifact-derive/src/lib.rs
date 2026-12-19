@@ -1,4 +1,4 @@
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 //! Derive macros for the [`edifact`](https://docs.rs/edifact) crate:
 //! `EdifactSerialize` / `EdifactDeserialize` for segment and message structs,
 //! `EdifactCompositeSerialize` / `EdifactCompositeDeserialize` for composite

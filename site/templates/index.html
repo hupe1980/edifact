@@ -17,54 +17,16 @@
   "@context": "https://schema.org",
   "@type": "FAQPage",
   "mainEntity": [
+    {%- for item in section.extra.faq %}
     {
       "@type": "Question",
-      "name": "What is EDIFACT?",
+      "name": {{ item.question | json_encode | safe }},
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "EDIFACT (Electronic Data Interchange For Administration, Commerce and Transport) is the UN standard for structured business messages, defined in ISO 9735. An interchange is flat text: segments separated by a terminator, each carrying data elements and components. It is used in supply chain, logistics, energy, healthcare and banking."
+        "text": {{ item.answer | striptags | json_encode | safe }}
       }
-    },
-    {
-      "@type": "Question",
-      "name": "Does edifact parse without allocating?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Tags and values borrow from the input slice. Each segment allocates its element vector once; a value is copied only where a release escape was resolved. Tests enforce the allocation budget."
-      }
-    },
-    {
-      "@type": "Question",
-      "name": "Can edifact stream files larger than memory?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Yes. A reader iterator holds one segment (at most 64 KiB) and a read buffer. A message window holds one UNH..UNT message of at most max_message_bytes (16 MiB by default), parsed into at most 128 times that in heap."
-      }
-    },
-    {
-      "@type": "Question",
-      "name": "Is it safe against hostile input?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Every entry point is bounded by default: 64 KiB per segment, 16 MiB per message, 256 MiB per input. A limit is an error, never a quiet end of input. Error text escapes control and bidirectional characters. The crate denies unsafe code and is property- and fuzz-tested. The threat model lists each threat, its status and its test evidence."
-      }
-    },
-    {
-      "@type": "Question",
-      "name": "Can the writer produce a broken interchange?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "The writer computes UNT and UNZ from what it wrote and validates the typed UNB header. A message dropped without finish() gets no UNT, and after a failed write the writer is poisoned (E072) instead of appending to a broken stream."
-      }
-    },
-    {
-      "@type": "Question",
-      "name": "Does edifact support syntax version 4 repeating data elements?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Yes. The repetition separator comes from the UNA, or without one from the syntax version in UNB S001 (an asterisk for version 4). Repeating data elements are split into occurrences per ISO 9735-1:2002 clause 8.7."
-      }
-    }
+    }{% if not loop.last %},{% endif %}
+    {%- endfor %}
   ]
 }
 </script>
@@ -73,11 +35,12 @@
 {% block content %}
 <section class="hero">
   <div class="wrap">
-    <p class="eyebrow">ISO 9735 · Rust</p>
-    <h1>EDIFACT for Rust that refuses to guess.</h1>
+    <p class="eyebrow">ISO 9735 · Rust · Python</p>
+    <h1>EDIFACT for Rust and Python that refuses to guess.</h1>
     <p class="hero-lede">
-      Zero-copy parsing, typed derive macros, layered validation and a writer
-      that computes its own envelope. Malformed input is an <em>error</em>,
+      Zero-copy and sans-I/O parsing, typed derive macros, layered validation,
+      <code>CONTRL</code> acknowledgements and a writer that computes its own
+      envelope. Malformed input is an <em>error</em>,
       never a plausible-looking wrong value.
     </p>
 
@@ -87,7 +50,7 @@
       <a class="btn btn-ghost" href="{{ config.extra.docs_rs }}" rel="noopener">API reference</a>
     </div>
 
-    <p class="install"><code>cargo add edifact</code></p>
+    <p class="install"><code>cargo add edifact</code> · <a href="{{ get_url(path='@/docs/python.md') }}"><code>pip install edifact</code></a></p>
 
     <p class="badges">
       <a href="{{ config.extra.crates_io }}" rel="noopener"><img src="https://img.shields.io/crates/v/edifact.svg" alt="edifact on crates.io" loading="lazy" width="96" height="20"></a>
@@ -129,8 +92,8 @@ struct Nad {
   <ul class="feature-grid">
     <li>
       <h3>Refuses to guess</h3>
-      <p>The slice and reader paths return the same result for every input,
-      however it is chunked. An unknown repertoire, syntax version or service
+      <p>The slice, reader and feed parsers return the same result for every
+      input, however it is chunked. An unknown repertoire, syntax version or service
       segment is an error with a stable code.</p>
     </li>
     <li>
@@ -167,60 +130,13 @@ struct Nad {
 
 <section class="wrap faq" aria-labelledby="faq-heading">
   <h2 id="faq-heading">Frequently asked</h2>
-
+  {% for item in section.extra.faq %}
   <details>
-    <summary>What is EDIFACT?</summary>
-    <p>EDIFACT — Electronic Data Interchange For Administration, Commerce and
-    Transport — is the UN standard for structured business messages, defined in
-    ISO 9735. An interchange is flat text: segments separated by a terminator, each
-    carrying data elements, optionally split into components. It is used in
-    supply chain, logistics, energy, healthcare and banking.
-    <a href="{{ get_url(path='@/docs/core-concepts.md') }}">See Core Concepts</a>.</p>
+    <summary>{{ item.question }}</summary>
+    <p>{{ item.answer | safe }}
+    <a href="{{ get_url(path='@/' ~ item.link) }}">See {{ item.link_text }}</a>.</p>
   </details>
-
-  <details>
-    <summary>How is this different from a split-on-delimiters parser?</summary>
-    <p>The <code>UNA</code> can redefine every delimiter, any delimiter can
-    appear in a value when release-escaped, and syntax version 4 adds a
-    repetition separator. A naive split merges or truncates values in all
-    three cases.</p>
-  </details>
-
-  <details>
-    <summary>Can edifact stream files larger than memory?</summary>
-    <p>Yes. A reader iterator holds one segment (at most 64 KiB) and a read
-    buffer. A message window holds one <code>UNH</code>…<code>UNT</code>
-    message of at most <code>max_message_bytes</code> (16 MiB by default),
-    parsed into at most 128× that in heap.
-    <a href="{{ get_url(path='@/docs/streaming.md') }}">See Streaming</a>.</p>
-  </details>
-
-  <details>
-    <summary>Is it safe against hostile input?</summary>
-    <p>Every entry point is bounded by default; <code>ReaderConfig::unbounded()</code>
-    opts out for trusted input. Error text escapes control and bidirectional
-    characters. The crate denies <code>unsafe</code> and is property- and
-    fuzz-tested.
-    <a href="https://github.com/hupe1980/edifact/blob/main/crates/edifact/THREAT_MODEL.md">See the threat model</a>.</p>
-  </details>
-
-  <details>
-    <summary>Can the writer produce a broken interchange?</summary>
-    <p>It computes <code>UNT</code> and <code>UNZ</code> from what it wrote and
-    validates the typed <code>UNB</code> header. A message dropped without
-    <code>finish()</code> gets no <code>UNT</code>; after a failed write the
-    writer is poisoned (<code>E072</code>).
-    <a href="{{ get_url(path='@/docs/writing.md') }}">See Writing</a>.</p>
-  </details>
-
-  <details>
-    <summary>Does it ship UN/EDIFACT directories?</summary>
-    <p>No. The UNTDID licence forbids distributing modified copies of the
-    Directory without UNECE's permission. The crate ships the validation
-    engine, the table types and the ISO 9735 service segments; supply your
-    directory definitions at compile time or load them at startup.
-    <a href="{{ get_url(path='@/docs/validation.md') }}">See Validation</a>.</p>
-  </details>
+  {% endfor %}
 </section>
 
 <section class="wrap cta" aria-labelledby="cta-heading">

@@ -33,10 +33,21 @@ use crate::{
 };
 use std::io::{Chain, Cursor, Read};
 
-/// Syntax version number, `UNB` S001 DE 0002.
+/// Syntax version, `UNB` S001 DE 0002.
 ///
-/// Versions 1 and 2 use the version 3 representations. Syntax `X` and any other
-/// value are refused with [`EdifactError::UnsupportedSyntaxVersion`].
+/// Versions 1 and 2 use the version 3 representations. `X` is the version 3
+/// compatible profile of version 4 (ISO 9735-11): the version 3
+/// representations, except the 8-digit date of DE 0017, and no default
+/// repetition separator. Any other value is refused with
+/// [`EdifactError::UnsupportedSyntaxVersion`].
+///
+/// ```
+/// use edifact::SyntaxVersion;
+///
+/// assert_eq!(SyntaxVersion::from_code("X"), Some(SyntaxVersion::X));
+/// assert_eq!(SyntaxVersion::V4.code(), "4");
+/// assert_eq!(SyntaxVersion::from_code("5"), None);
+/// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -49,29 +60,81 @@ pub enum SyntaxVersion {
     V3,
     /// Version 4 (ISO 9735:1998 and later).
     V4,
+    /// `X`, the version 3 compatible profile of version 4 (ISO 9735-11).
+    X,
 }
 
 impl SyntaxVersion {
-    /// The DE 0002 value, `1`–`4`.
+    /// The version a DE 0002 value names: `1`–`4` or `X`.
     #[must_use]
-    pub const fn number(self) -> u8 {
-        match self {
-            Self::V1 => 1,
-            Self::V2 => 2,
-            Self::V3 => 3,
-            Self::V4 => 4,
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::from_bytes(code.as_bytes())
+    }
+
+    /// [`from_code`](Self::from_code) over raw bytes.
+    pub(crate) const fn from_bytes(code: &[u8]) -> Option<Self> {
+        match code {
+            b"1" => Some(Self::V1),
+            b"2" => Some(Self::V2),
+            b"3" => Some(Self::V3),
+            b"4" => Some(Self::V4),
+            b"X" => Some(Self::X),
+            _ => None,
         }
     }
 
-    /// The version a DE 0002 number names.
-    pub(crate) const fn from_number(number: u8) -> Option<Self> {
-        match number {
-            1 => Some(Self::V1),
-            2 => Some(Self::V2),
-            3 => Some(Self::V3),
-            4 => Some(Self::V4),
-            _ => None,
+    /// The DE 0002 value: `1`–`4` or `X`.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::V1 => "1",
+            Self::V2 => "2",
+            Self::V3 => "3",
+            Self::V4 => "4",
+            Self::X => "X",
         }
+    }
+
+    /// Whether the repetition separator `*` is active without a `UNA`: only
+    /// in version 4 (ISO 9735-1:2002 §5.1).
+    #[must_use]
+    pub const fn repetition_by_default(self) -> bool {
+        matches!(self, Self::V4)
+    }
+
+    /// Whether DE 0017 carries the century (`CCYYMMDD`): versions 4 and `X`.
+    pub(crate) const fn full_year(self) -> bool {
+        matches!(self, Self::V4 | Self::X)
+    }
+
+    /// Whether a position with two representations takes its version 4
+    /// form. `X` keeps the version 3 forms (the JWG1 "Format for Syntax 3X"
+    /// of DE 0008, 0014, 0051, 0074 and 0135), except DE 0017.
+    pub(crate) fn uses_v4_form(self, data_element: &str) -> bool {
+        match self {
+            Self::V4 => true,
+            Self::X => data_element == "0017",
+            _ => false,
+        }
+    }
+
+    /// Whether the repertoire `charset` exists in this version (JWG1 DE 0001,
+    /// status per syntax version).
+    #[must_use]
+    pub const fn defines(self, charset: Charset) -> bool {
+        use Charset as C;
+        match charset {
+            C::UnoA | C::UnoB => true,
+            C::UnoC | C::UnoD | C::UnoE | C::UnoF => !matches!(self, Self::V1 | Self::V2),
+            C::UnoW => matches!(self, Self::V4 | Self::X),
+            _ => matches!(self, Self::V4),
+        }
+    }
+}
+
+impl std::fmt::Display for SyntaxVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
     }
 }
 
@@ -289,10 +352,10 @@ impl PreparationDateTime {
     /// S004 as DE 0017 and DE 0019 for `version`.
     pub(crate) fn format_for(self, version: SyntaxVersion) -> Result<[String; 2], EdifactError> {
         let date = match (version, self.year) {
-            (SyntaxVersion::V4, Year::Full(y)) => {
+            (version, Year::Full(y)) if version.full_year() => {
                 format!("{y:04}{:02}{:02}", self.month, self.day)
             }
-            (SyntaxVersion::V4, Year::TwoDigit(_)) => {
+            (version, Year::TwoDigit(_)) if version.full_year() => {
                 return Err(invalid_date_time(0, self.date_text()));
             }
             (_, Year::Full(y)) => format!("{:02}{:02}{:02}", y % 100, self.month, self.day),
@@ -617,9 +680,7 @@ impl InterchangeHeader {
             element_index,
         };
         let charset = Charset::from_syntax_identifier(&text(unb, 0, 0))?;
-        let syntax_version = crate::envelope::syntax_version(unb)?
-            .and_then(SyntaxVersion::from_number)
-            .ok_or_else(|| missing(0))?;
+        let syntax_version = crate::envelope::syntax_version(unb)?.ok_or_else(|| missing(0))?;
         let sender = Party::from_element(unb, 1);
         let recipient = Party::from_element(unb, 2);
         if sender.id.is_empty() {
@@ -757,7 +818,7 @@ impl InterchangeHeader {
         let elements: Vec<Vec<String>> = vec![
             vec![
                 self.charset.syntax_identifier().to_owned(),
-                self.syntax_version.number().to_string(),
+                self.syntax_version.code().to_owned(),
                 opt(&self.service_code_list_version),
                 opt(&self.character_encoding),
                 opt(&self.syntax_release),
@@ -783,7 +844,7 @@ impl InterchangeHeader {
         let mut findings = Vec::new();
         crate::directory_validator::check_service_segment(
             &segment,
-            Some(self.syntax_version.number()),
+            Some(self.syntax_version),
             &mut findings,
         );
         match findings.into_iter().next() {

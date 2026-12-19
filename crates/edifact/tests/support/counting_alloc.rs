@@ -10,7 +10,7 @@
 //! global allocator cannot be written without `unsafe impl GlobalAlloc`. It is
 //! compiled only into integration-test binaries that include it with
 //! `#[path]` and install [`CountingAlloc`] with `#[global_allocator]`; neither
-//! published library contains it, and both keep `#![deny(unsafe_code)]`.
+//! published library contains it, and both `forbid(unsafe_code)`.
 //!
 //! The counters are `const`-initialised `Cell`s: no destructor and no lazy
 //! initialisation, so touching them inside `alloc` cannot recurse into the

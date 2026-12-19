@@ -916,3 +916,132 @@ fn the_decoding_reader_reports_an_undefined_byte_as_e003() {
     assert_eq!(EdifactError::from(error), expected);
     assert_eq!(out, "ĦĤß".as_bytes());
 }
+
+/// `UNB` S001 `s001` with an `NAD` carrying `payload`.
+fn interchange_with(s001: &str, payload: &[u8]) -> Vec<u8> {
+    let mut raw = format!("UNB+{s001}+S+R+20260101:0900+1'NAD+BY+").into_bytes();
+    raw.extend_from_slice(payload);
+    raw.extend_from_slice(b"'UNZ+0+1'");
+    raw
+}
+
+/// The `NAD` value of `raw` through every decoding entry point, which must
+/// agree.
+fn decoded_name(raw: &[u8]) -> Result<String, &'static str> {
+    use std::io::Read;
+    let via_slice = decode_interchange(raw).map_err(|e| e.stable_code())?;
+    let mut via_reader = Vec::new();
+    edifact::decode_reader(raw)
+        .map_err(|e| e.stable_code())?
+        .read_to_end(&mut via_reader)
+        .map_err(|e| EdifactError::from(e).stable_code())?;
+    assert_eq!(
+        &*via_slice,
+        via_reader.as_slice(),
+        "slice and reader decode alike"
+    );
+    let segments = edifact::from_bytes_decoded(raw).map_err(|e| e.stable_code())?;
+    let streamed = edifact::from_reader_decoded(raw)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.stable_code())?;
+    assert_eq!(segments, streamed);
+    Ok(segments[1].element_str(1).unwrap_or_default().to_owned())
+}
+
+#[test]
+fn unol_is_latin_9_and_round_trips_byte_for_byte() {
+    // `€` is 0xA4 and `Š` 0xA6 in ISO 8859-15; Latin-1 has `¤` and `¦` there.
+    let raw = interchange_with("UNOL:4", b"\xA4\xA6\xFC");
+    assert_eq!(decoded_name(&raw), Ok("€Šü".to_owned()));
+    assert_eq!(
+        Charset::UnoL.encode("€Šü").unwrap().as_ref(),
+        b"\xA4\xA6\xFC"
+    );
+    assert!(!Charset::UnoL.permits('¤'));
+    assert!(Charset::UnoC.permits('¤'));
+}
+
+#[test]
+fn unow_is_utf_8_with_or_without_de_0133() {
+    for s001 in ["UNOW:4", "UNOW:4::7", "UNOW:X"] {
+        let raw = interchange_with(s001, "€ü".as_bytes());
+        assert_eq!(decoded_name(&raw), Ok("€ü".to_owned()), "{s001}");
+    }
+    assert!(Charset::UnoW.permits('€'));
+}
+
+#[test]
+fn de_0133_decides_the_encoding() {
+    // 7: UTF-8 whatever the repertoire, so `Müller` is no longer mojibake.
+    let utf8 = interchange_with("UNOC:4::7", "Müller".as_bytes());
+    assert_eq!(decoded_name(&utf8), Ok("Müller".to_owned()));
+    let utf8 = interchange_with("UNOY:4::7", "Müller".as_bytes());
+    assert_eq!(decoded_name(&utf8), Ok("Müller".to_owned()));
+    // 1 and 2: the repertoire's single-byte default.
+    for s001 in ["UNOC:4::1", "UNOC:4::2", "UNOC:4"] {
+        let raw = interchange_with(s001, b"M\xFCller");
+        assert_eq!(decoded_name(&raw), Ok("Müller".to_owned()), "{s001}");
+    }
+    // Everything else is refused before a payload byte is read.
+    for s001 in [
+        "UNOY:4::5",
+        "UNOY:4::6",
+        "UNOY:4::8",
+        "UNOY:4::ZZZ",
+        "UNOY:4::99",
+        "UNOY:4::1",
+        "UNOW:4::2",
+        "UNOC:4::3",
+        "UNOC:4::5",
+    ] {
+        let raw = interchange_with(s001, b"M\xFCller");
+        assert_eq!(decoded_name(&raw), Err("E062"), "{s001}");
+        assert_eq!(
+            sniff_charset(&raw).map_err(|e| e.stable_code()),
+            Err("E062")
+        );
+    }
+}
+
+#[test]
+fn a_writer_for_a_de_0133_utf_8_header_writes_utf_8_checked_against_the_repertoire() {
+    use edifact::{InterchangeHeader, Party, PreparationDateTime, SyntaxVersion};
+    let header = InterchangeHeader::new(
+        Charset::UnoC,
+        SyntaxVersion::V4,
+        Party::new("S"),
+        Party::new("R"),
+        PreparationDateTime::new(2026, 1, 1, 9, 0).unwrap(),
+        "1",
+    )
+    .with_character_encoding("7");
+    let mut writer = Writer::new(Vec::new());
+    writer.begin_interchange(&header).unwrap();
+    writer.write_simple("NAD", &["BY", "Müller"]).unwrap();
+    let err = writer.write_simple("NAD", &["BY", "€"]).unwrap_err();
+    assert_eq!(err.stable_code(), "E038");
+}
+
+#[test]
+fn a_repertoire_the_version_does_not_define_is_an_e063_warning() {
+    let validate = |s001: &str| {
+        let raw = interchange_with(s001, b"X");
+        let segments = edifact::from_bytes_decoded(&raw).unwrap();
+        let report = ValidationContext::builder()
+            .with_charset_validation()
+            .build()
+            .validate(&segments);
+        assert!(report.errors().is_empty(), "{s001}: {:?}", report.errors());
+        report
+            .warnings()
+            .iter()
+            .filter_map(|i| i.error_code().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    for s001 in ["UNOG:3", "UNOY:3", "UNOW:3", "UNOL:X", "UNOY:X", "UNOC:1"] {
+        assert_eq!(validate(s001), ["E063"], "{s001}");
+    }
+    for s001 in ["UNOC:3", "UNOW:X", "UNOL:4", "UNOW:4", "UNOA:1"] {
+        assert_eq!(validate(s001), [""; 0], "{s001}");
+    }
+}

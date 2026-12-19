@@ -29,6 +29,8 @@ ignore = []
 # Revisit once the syn 2 -> 3 migration settles.
 multiple-versions = "warn"
 wildcards = "deny"
+# Path dependencies of unpublished crates (the Python binding) are not wildcards on crates.io.
+allow-wildcard-paths = true
 skip = []
 
 [licenses]

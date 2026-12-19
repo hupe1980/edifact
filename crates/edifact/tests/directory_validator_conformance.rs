@@ -150,6 +150,19 @@ fn conformance_rejects_unknown_tags_when_enforced() {
 }
 
 #[test]
+fn service_segments_are_never_unknown_tags() {
+    // A directory describes message segments; UNB, UNH, UNT and UNZ are the
+    // syntax's, checked by the envelope layer.
+    let input = b"UNB+UNOC:3+S+R+260101:0900+1'UNH+1+X:D:1:UN'UNT+2+1'UNZ+1+1'";
+    let segments = from_bytes(input).collect::<Result<Vec<_>, _>>().unwrap();
+
+    let mut report = ValidationReport::default();
+    new_validator().validate_batch(&segments, &mut report, &ValidationRuleContext::empty());
+
+    assert!(!report.has_errors(), "{report:?}");
+}
+
+#[test]
 fn conformance_can_run_structure_checks_without_code_lists() {
     let input = b"NAD+BY+4000001000002::9'DTM+137:20260401:102'";
     let segments = from_bytes(input).collect::<Result<Vec<_>, _>>().unwrap();

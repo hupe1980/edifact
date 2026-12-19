@@ -8,7 +8,7 @@
 #![allow(dead_code)]
 
 use edifact::{
-    EdifactError, OwnedSegment, ReaderConfig, from_bufread_with_config,
+    EdifactError, FeedParser, OwnedSegment, ReaderConfig, from_bufread_with_config,
     from_bytes_decoded_with_config, from_bytes_with_config, from_reader_decoded_with_config,
 };
 use std::io::{BufRead, BufReader, Read};
@@ -113,7 +113,67 @@ pub fn reader_results(input: &[u8], config: ReaderConfig) -> Vec<(String, ParseR
         "trickle".to_owned(),
         from_bufread_with_config(BufReader::new(TrickleRead::new(input)), config).collect(),
     ));
+    for &chunk in &CHUNKS {
+        results.push((
+            format!("feed {chunk}"),
+            feed_result(input, config, input.chunks(chunk)),
+        ));
+    }
+    results.push((
+        "feed trickle".to_owned(),
+        feed_result(input, config, trickle_chunks(input)),
+    ));
     results
+}
+
+/// `input` cut into pseudo-random pieces of 0–4 bytes (seeded xorshift),
+/// empty pieces included.
+pub fn trickle_chunks(input: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let mut pos = 0;
+    std::iter::from_fn(move || {
+        if pos >= input.len() {
+            return None;
+        }
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let end = (pos + (state % 5) as usize).min(input.len());
+        let piece = &input[pos..end];
+        pos = end;
+        Some(piece)
+    })
+}
+
+/// A [`FeedParser`] fed `pieces` and finished; asserts that nothing follows
+/// an error, whatever is fed after it.
+pub fn feed_result<'a>(
+    input: &[u8],
+    config: ReaderConfig,
+    pieces: impl Iterator<Item = &'a [u8]>,
+) -> ParseResult {
+    let mut parser = FeedParser::with_config(config);
+    let mut segments = Vec::new();
+    let mut error = None;
+    let mut take = |item: Result<OwnedSegment, EdifactError>| match (&error, item) {
+        (None, Ok(segment)) => segments.push(segment),
+        (None, Err(e)) => error = Some(e),
+        (Some(_), item) => panic!(
+            "an item after an error on {:?}: {item:?}",
+            String::from_utf8_lossy(input)
+        ),
+    };
+    for piece in pieces {
+        parser.feed(piece).for_each(&mut take);
+    }
+    parser.finish().for_each(&mut take);
+    assert!(parser.is_finished());
+    parser.feed(input).for_each(&mut take);
+    parser.finish().for_each(&mut take);
+    match error {
+        Some(e) => Err(e),
+        None => Ok(segments),
+    }
 }
 
 /// The slice result and every reader result for `input`.

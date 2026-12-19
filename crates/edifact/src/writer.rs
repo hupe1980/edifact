@@ -321,6 +321,9 @@ pub struct Writer<W: Write> {
     /// `None` emits UTF-8 unchecked, which is correct for `UNOY` and for any
     /// payload that happens to be ASCII.
     charset: Option<Charset>,
+    /// Values go out as UTF-8, checked against `charset`: the header declared
+    /// UTF-8 (`UNB` S001 DE 0133 `7`) for a single-byte repertoire.
+    utf8: bool,
     /// The interchange opened by `begin_interchange`, while it is open.
     interchange: Option<OpenInterchange>,
     /// Why the writer stopped writing, once a failure left the sink in an
@@ -359,7 +362,10 @@ pub(crate) fn check_tag(tag: &str) -> Result<(), EdifactError> {
     if crate::tokenizer::is_valid_segment_tag(tag) {
         Ok(())
     } else {
-        Err(EdifactError::InvalidSegmentTag(tag.to_owned()))
+        Err(EdifactError::InvalidSegmentTag {
+            tag: tag.to_owned(),
+            offset: None,
+        })
     }
 }
 
@@ -406,6 +412,7 @@ impl<W: Write> Writer<W> {
             open_tag: *b"   ",
             pending: SmallVec::new(),
             charset: None,
+            utf8: false,
             interchange: None,
             poisoned: None,
         }
@@ -556,13 +563,13 @@ impl<W: Write> Writer<W> {
     /// # Example
     ///
     /// ```
-    /// use edifact::{ServiceStringAdvice, Writer, from_bytes};
+    /// use edifact::{ServiceStringAdvice, SyntaxVersion, Writer, from_bytes};
     ///
     /// // Version 4: `*` separates RFF's two occurrences, with no UNA to say so.
     /// let input = b"UNB+UNOC:4+S+R+260101:0900+I'RFF+ON:1*ON:2'UNZ+0+I'";
     /// let segments: Vec<_> = from_bytes(input).collect::<Result<Vec<_>, _>>()?;
     ///
-    /// let ssa = ServiceStringAdvice::for_syntax_version(Some(4));
+    /// let ssa = ServiceStringAdvice::for_syntax_version(Some(SyntaxVersion::V4));
     /// let mut writer = Writer::with_service_string_advice(Vec::new(), ssa)?;
     /// for segment in &segments {
     ///     writer.write_segment(segment)?;
@@ -576,7 +583,7 @@ impl<W: Write> Writer<W> {
         ssa: ServiceStringAdvice,
     ) -> Result<Self, EdifactError> {
         if !ssa.is_valid() {
-            return Err(EdifactError::InvalidUna);
+            return Err(EdifactError::InvalidUna { offset: None });
         }
         Ok(Self::from_parts(inner, ssa))
     }
@@ -595,7 +602,7 @@ impl<W: Write> Writer<W> {
         // All five active service characters must be mutually distinct, non-whitespace,
         // and within the ASCII range so they never bisect multi-byte UTF-8 sequences.
         if !ssa.is_valid() {
-            return Err(EdifactError::InvalidUna);
+            return Err(EdifactError::InvalidUna { offset: None });
         }
         // UNA: component_sep, element_sep, decimal_mark, release_char, repetition_sep, segment_term
         let una = [
@@ -1070,8 +1077,18 @@ impl<W: Write> Writer<W> {
     #[inline]
     fn write_text(&mut self, text: &str) -> Result<(), EdifactError> {
         match self.charset {
-            None => self.inner.write_all(text.as_bytes())?,
+            Some(charset) if self.utf8 => {
+                if let Some((offset, character)) = charset.first_violation(text) {
+                    return Err(EdifactError::CharacterNotInRepertoire {
+                        charset: charset.syntax_identifier(),
+                        character,
+                        offset,
+                    });
+                }
+                self.inner.write_all(text.as_bytes())?;
+            }
             Some(charset) => self.inner.write_all(&charset.encode(text)?)?,
+            None => self.inner.write_all(text.as_bytes())?,
         }
         Ok(())
     }
@@ -1158,11 +1175,17 @@ impl<W: Write> Writer<W> {
                 writer: bound.syntax_identifier(),
             });
         }
-        if header.syntax_version != SyntaxVersion::V4 && self.ssa.is_repetition_active() {
-            return Err(EdifactError::InvalidUna);
+        // A `UNA` declares the repetition separator in version 4 and `X` only.
+        if !matches!(header.syntax_version, SyntaxVersion::V4 | SyntaxVersion::X)
+            && self.ssa.is_repetition_active()
+        {
+            return Err(EdifactError::InvalidUna { offset: None });
         }
+        let encoding = header.character_encoding.as_deref().unwrap_or("");
+        let utf8 = charset.decoder_for(encoding)? == Charset::UnoW;
         check_repertoire(Some(charset), &unb)?;
         self.charset = Some(charset);
+        self.utf8 = utf8;
         self.write_segment(&unb)?;
         self.interchange = Some(OpenInterchange {
             control_ref: header.control_ref.clone(),
@@ -1227,11 +1250,7 @@ impl<W: Write> Writer<W> {
             ],
         );
         let mut findings = Vec::new();
-        crate::directory_validator::check_service_segment(
-            &unz,
-            Some(open.version.number()),
-            &mut findings,
-        );
+        crate::directory_validator::check_service_segment(&unz, Some(open.version), &mut findings);
         if let Some(first) = findings.into_iter().next() {
             return Err(first);
         }
@@ -1567,7 +1586,7 @@ impl MessageBuilder {
         ssa: ServiceStringAdvice,
     ) -> Result<Self, EdifactError> {
         if !ssa.is_valid() {
-            return Err(EdifactError::InvalidUna);
+            return Err(EdifactError::InvalidUna { offset: None });
         }
         self.ssa = ssa;
         Ok(self)
@@ -1778,7 +1797,7 @@ impl InterchangeBuilder {
     /// byte offset in the text.
     pub fn build(self) -> Result<Vec<u8>, EdifactError> {
         let version = self.header.syntax_version;
-        let default_ssa = ServiceStringAdvice::for_syntax_version(Some(version.number()));
+        let default_ssa = ServiceStringAdvice::for_syntax_version(Some(version));
         let ssa = self.ssa.unwrap_or(default_ssa);
         let mut writer = if ssa == default_ssa {
             Writer::with_service_string_advice(Vec::new(), ssa)?
@@ -1910,11 +1929,7 @@ pub(crate) fn check_one_message(
     }
     let mut findings = Vec::new();
     for seg in [unh, unt] {
-        crate::directory_validator::check_service_segment(
-            seg,
-            Some(version.number()),
-            &mut findings,
-        );
+        crate::directory_validator::check_service_segment(seg, Some(version), &mut findings);
     }
     if let Some(first) = findings.into_iter().next() {
         return Err(first);
@@ -2305,7 +2320,7 @@ mod tests {
                 .write_simple(tag, &["220"])
                 .expect_err("an invalid tag must be refused");
             assert!(
-                matches!(err, EdifactError::InvalidSegmentTag(ref t) if t == tag),
+                matches!(err, EdifactError::InvalidSegmentTag { tag: ref t, offset: None } if t == tag),
                 "expected InvalidSegmentTag({tag:?}), got {err:?}",
             );
             // Nothing reached the sink.
@@ -2322,7 +2337,7 @@ mod tests {
         macro_rules! refused {
             ($call:expr) => {
                 assert!(
-                    matches!($call, Err(EdifactError::InvalidSegmentTag(_))),
+                    matches!($call, Err(EdifactError::InvalidSegmentTag { .. })),
                     "a write path accepted an invalid tag",
                 );
             };
@@ -2502,7 +2517,7 @@ mod tests {
         let mut bound = Writer::new(Vec::new()).with_charset(Charset::UnoA);
         refused(&mut bound, "E041", |w| w.begin_interchange(&v3()));
 
-        let ssa = ServiceStringAdvice::for_syntax_version(Some(4));
+        let ssa = ServiceStringAdvice::for_syntax_version(Some(crate::SyntaxVersion::V4));
         let mut repeating = Writer::with_service_string_advice(Vec::new(), ssa).unwrap();
         refused(&mut repeating, "E007", |w| w.begin_interchange(&v3()));
 

@@ -581,7 +581,29 @@ impl Validator for CharsetValidator {
         let Some(charset) = self.resolve(segments) else {
             return;
         };
-        if charset == crate::Charset::UnoY {
+        if let Some(unb) = segments.iter().find(|s| s.tag == "UNB")
+            && unb.component_str(0, 0) == Some(charset.syntax_identifier())
+            && let Some(version) = unb
+                .component_str(0, 1)
+                .and_then(crate::SyntaxVersion::from_code)
+            && !version.defines(charset)
+        {
+            let span = unb
+                .get_element(0)
+                .and_then(|e| e.component_span(0))
+                .unwrap_or(unb.span);
+            let mut issue = issue_from_error(EdifactError::RepertoireNotInSyntaxVersion {
+                syntax_identifier: charset.syntax_identifier().to_owned(),
+                version,
+                span,
+            })
+            .with_layer(ValidationLayer::Charset);
+            if let Some(position) = MessagePositions::new(segments).position(0) {
+                issue = issue.with_segment_position(position);
+            }
+            push_issue(report, issue);
+        }
+        if charset.is_universal() {
             return; // Everything is permitted; nothing to check.
         }
         let positions = MessagePositions::new(segments);

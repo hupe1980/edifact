@@ -10,6 +10,113 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0] — 2026-12-19
+
+The Python package `edifact` on PyPI; a sans-I/O `FeedParser` for bytes as
+they arrive; syntax version `X`, `UNOL`, `UNOW` and DE 0133; `fault_locations`
+finds every fault the bytes show, a fault catalogue for testing receivers, and
+every parser error with a position. Breaking changes are listed under
+**Migration**.
+
+### Added
+
+- The Python package `edifact` (PyPI, Python 3.11+, wheels for eight
+  platforms): `parse`, `iter_segments`, `iter_messages`, `acknowledge`,
+  `recover`, `Interchange.validate` with a `Directory` from Python data,
+  `InterchangeBuilder`, typed segments (`edifact.model.Model`), the fault
+  catalogue (`edifact.faults`) and a pytest plugin (`edifact.testing`). Same
+  limits and error codes; exceptions carry `code`, `offset` and an escaped
+  excerpt. Guide: *Python*.
+- `FeedParser` (Rust and Python): bytes are fed as they arrive and each
+  segment is handed out once they complete it; no I/O, so it works with tokio,
+  asyncio, trio, callbacks or chunked HTTP bodies without a runtime dependency.
+  For every split of the input the items equal `from_bytes_with_config` of the
+  whole input; bolero target `fuzz_parity_feed` draws the split points, and
+  every parse-path parity test runs it under six chunkings. Whitespace is
+  dropped as it arrives; memory is one incomplete segment besides the last
+  chunk. Throughput equals the reader's. Guides: *Async Integration*,
+  *Streaming*, *Python*.
+- Syntax version `X` (ISO 9735-11): `SyntaxVersion::X`, the version 3
+  lengths of DE 0008, 0014, 0051, 0074 and 0135, the 8-digit date, and no
+  repetition separator without a `UNA`. `SyntaxVersion::from_code`, `code`,
+  `repetition_by_default` and `defines`.
+- `Charset::UnoL` (ISO 8859-15, Latin-9) and `Charset::UnoW` (UTF-8).
+- `UNB` S001 DE 0133 decides the decoding: `7` is UTF-8 for every repertoire,
+  and an encoding this crate does not decode (UCS-2, UTF-16, `ZZZ`, …) is
+  `E062` before a payload byte is read. A writer for a header with DE 0133 `7`
+  writes UTF-8 checked against the repertoire.
+- `E063`: a repertoire the declared syntax version does not define
+  (`UNOY:3`), a charset-validation warning.
+- `FromBytesIter::service_string_advice`: the service characters a parse
+  splits with.
+- `Repr` implements `FromStr` (`"an..35".parse()`), with `ParseReprError`.
+- `DirectoryValidatorBuilder::code_list`: a code list for a data element,
+  given at run time, checked as `E014`.
+- Feature `faults` (no dependencies): `edifact::faults::CASES`, one
+  deliberately wrong interchange per fault the parser, envelope, syntax and
+  charset checks find in bytes, with its stable code, offset, DE 0085 code and
+  `CONTRL` level. The same cases are in `crates/edifact/faults/` as `.edi`
+  files and `cases.json`, which also holds the crate's `CONTRL` reply to each
+  case. Guide: *Fault Catalogue*.
+- `EdifactError::offset`: the byte offset of any error that has one (an
+  offset field or a span's start).
+- The envelope validator, and with it the writer's `UNZ` and the
+  `InterchangeBuilder`'s `UNH`/`UNT` checks, report a service segment with more
+  data elements (`E012`), components (`E013`) or repetitions (`E047`) than
+  ISO 9735 defines. `UNT+3+1+X` was accepted.
+- A reference decoder written from ISO 9735-1 (test-only) checks the parser:
+  exhaustively over short inputs, and as bolero target `fuzz_reference`
+  (`just fuzz-parity`, CI).
+
+### Fixed
+
+- `UNOC:4::7` with UTF-8 payload decoded as Latin-1 (`Müller` became
+  `MÃ¼ller`), and `UNOY:4::5` (UCS-2) decoded as UTF-8; both without an error.
+
+### Changed — breaking
+
+- `ServiceStringAdvice::for_syntax_version` takes `Option<SyntaxVersion>`;
+  `SyntaxVersion::number` is replaced by `code`.
+- `UNB` S001 DE 0002 `X` is accepted (was `E059`).
+- `RecoveredInterchange::fault_locations` of an interchange without parse
+  faults returns its envelope, syntax and charset errors. A wrong `UNT` count
+  or `UNZ` reference was `[]`, and the `CONTRL` built from it acknowledged.
+- `EdifactError::InvalidSegmentTag` and `InvalidUna` are struct variants with
+  `offset: Option<usize>`: `Some` from the parser, `None` from the writer.
+  Their text ends in `at byte offset N` when there is one, and
+  `ContrlLocation`s from `locate` of a parser `E006` now name its segment.
+- `severity_for_error`: `E014` in a service segment (`UN?`, an ISO 9735
+  code list) is an error, as `validate_envelope` already treated it; in a
+  message segment (a directory code list) it stays a warning. A layered report
+  passed an interchange whose `UNB` the envelope check refuses.
+- `DirectoryValidator` does not report a service segment (`UN?` tag) its
+  directory leaves out as unknown (`E011`): ISO 9735 defines those segments
+  and the envelope layer checks them. A directory without `UNH` flagged every
+  `UNH` and `UNT`.
+
+### Performance
+
+- The reader parses the first segment after a `UNA` straight from its buffer
+  (8 allocations for the fixture's `UNH`, was 12).
+
+### Security
+
+- `Cargo.lock`: `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) and
+  `serde` 1.0.230 (1.0.229 was yanked). `serde_json` is a dev-dependency; a
+  lock file does not reach dependents, who resolve their own.
+- `#![forbid(unsafe_code)]` in both crates (was `deny`).
+
+### Migration
+
+| 0.22 | 0.23 |
+|---|---|
+| `EdifactError::InvalidSegmentTag(tag)` | `EdifactError::InvalidSegmentTag { tag, .. }` |
+| `EdifactError::InvalidUna` | `EdifactError::InvalidUna { .. }` |
+| `fault_locations()` plus your own `validate_envelope` pass | `fault_locations()` alone; drop the second pass or its findings appear twice |
+| `ServiceStringAdvice::for_syntax_version(Some(4))` | `ServiceStringAdvice::for_syntax_version(Some(SyntaxVersion::V4))` |
+| `header.syntax_version.number()` | `header.syntax_version.code()` (`"1"`–`"4"`, `"X"`) |
+| `match` on `Charset` or `SyntaxVersion` | add arms for `UnoL`, `UnoW`, `X` (both are `#[non_exhaustive]`) |
+
 ## [0.22.0] — 2026-12-03
 
 Every DE 0085 code a guide can ask for, and a `CONTRL` that can no longer
@@ -2103,7 +2210,8 @@ Initial public release.  See commit history for full details.
 
 ---
 
-[Unreleased]: https://github.com/hupe1980/edifact/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/hupe1980/edifact/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/hupe1980/edifact/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/hupe1980/edifact/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/hupe1980/edifact/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/hupe1980/edifact/compare/v0.19.0...v0.20.0

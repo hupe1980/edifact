@@ -61,7 +61,7 @@ use edifact::{EdifactError, Writer};
 
 let mut writer = Writer::new(Vec::new());
 let err = writer.write_simple("bgm", &["220"]).unwrap_err();
-assert!(matches!(err, EdifactError::InvalidSegmentTag(_)));
+assert!(matches!(err, EdifactError::InvalidSegmentTag { offset: None, .. }));
 ```
 
 Any other error — a failed write, a value the bound `Charset` cannot encode —
@@ -358,12 +358,12 @@ A version 4 interchange declares `*` through `UNB` S001 DE 0002, not a `UNA`.
 Declare the delimiters to the writer without emitting one:
 
 ```rust
-use edifact::{ServiceStringAdvice, Writer, from_bytes};
+use edifact::{ServiceStringAdvice, SyntaxVersion, Writer, from_bytes};
 
 let input = b"UNB+UNOC:4+S+R+260101:0900+I'RFF+ON:1*ON:2'UNZ+0+I'";
 let segments: Vec<_> = from_bytes(input).collect::<Result<Vec<_>, _>>()?;
 
-let ssa = ServiceStringAdvice::for_syntax_version(Some(4));
+let ssa = ServiceStringAdvice::for_syntax_version(Some(SyntaxVersion::V4));
 let mut writer = Writer::with_service_string_advice(Vec::new(), ssa)?;
 for segment in &segments {
     writer.write_segment(segment)?;

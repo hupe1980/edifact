@@ -58,8 +58,11 @@ fn e001(offset: usize) -> EdifactError {
     EdifactError::UnexpectedEof { offset }
 }
 
-fn e006(tag: &str) -> EdifactError {
-    EdifactError::InvalidSegmentTag(tag.to_owned())
+fn e006(tag: &str, offset: usize) -> EdifactError {
+    EdifactError::InvalidSegmentTag {
+        tag: tag.to_owned(),
+        offset: Some(offset),
+    }
 }
 
 // ── D1: a terminator where a tag is required ─────────────────────────────────
@@ -100,7 +103,7 @@ fn d3_first_fault_wins_at_end_of_input() {
     assert_error(b"+", e002(b'+', 0));
     assert_error(b"+?", e002(b'+', 0));
     assert_error(b"UNH+\xFC", EdifactError::InvalidText { offset: 4 });
-    assert_error(b"UNT+3+1'B?", e006("B?"));
+    assert_error(b"UNT+3+1'B?", e006("B?", 8));
     assert_error(
         b"FTX+AAA++x?",
         EdifactError::InvalidReleaseSequence { offset: 10 },
@@ -117,8 +120,8 @@ fn d3a_tag_cut_by_eof_is_e001_on_both_paths() {
     assert_error(b"U", e001(1));
     assert_error(b"BGM", e001(3));
     // A non-tag byte is a fault before the end of input is.
-    assert_error(b"U'", e006("U"));
-    assert_error(b"Ux", e006("Ux"));
+    assert_error(b"U'", e006("U", 0));
+    assert_error(b"Ux", e006("Ux", 0));
 }
 
 // ── D4: a truncated head `UNA` ───────────────────────────────────────────────
@@ -153,7 +156,7 @@ fn d5_bom_split_across_fills_is_still_prologue() {
         assert_eq!(segments[0].span.start, first_segment, "{input:?}");
     }
     // A partial mark is not a prologue: it is a (malformed) tag on both paths.
-    assert_error(b"\xEF\xBBUNB'", e006("[239, 187, 85, 78, 66]"));
+    assert_error(b"\xEF\xBBUNB'", e006("[239, 187, 85, 78, 66]", 0));
 }
 
 #[test]
@@ -256,10 +259,10 @@ fn d7_an_earlier_fault_wins_over_the_segment_budget() {
 
 #[test]
 fn d8_release_char_in_tag_is_e006() {
-    assert_error(b"B?", e006("B?"));
-    assert_error(b"B?'X'", e006("B?"));
+    assert_error(b"B?", e006("B?", 0));
+    assert_error(b"B?'X'", e006("B?", 0));
     // A `UNA` declaring `'` as release character and `!` as terminator.
-    assert_error(b"UNA:+.' !B'!", e006("B'"));
+    assert_error(b"UNA:+.' !B'!", e006("B'", 9));
 }
 
 // ── D9: chunking cannot change the result ────────────────────────────────────
@@ -350,7 +353,7 @@ fn derived_configured_pair_agrees() {
     assert_full_parity(input, ReaderConfig::default().max_messages(0));
     assert_full_parity(input, ReaderConfig::default().max_message_bytes(20));
     assert_full_parity(input, ReaderConfig::default().max_input_bytes(40));
-    let advice = ServiceStringAdvice::for_syntax_version(Some(4));
+    let advice = ServiceStringAdvice::for_syntax_version(Some(edifact::SyntaxVersion::V4));
     assert_full_parity(
         b"BGM+1'FTX+A*B'",
         ReaderConfig::default().with_service_string_advice(advice),

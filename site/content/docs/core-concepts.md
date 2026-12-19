@@ -81,7 +81,7 @@ validate. The value is kept so a writer can round-trip the `UNA` and
 `DecimalFloat` can format with it.
 
 **The repetition separator depends on the syntax version.** Version 4 defines
-it with default `*`; versions 1–3 have none and put a space there. Without a
+it with default `*`; versions 1–3 and `X` have none by default. Without a
 `UNA`, `edifact` reads the version from `UNB` S001 DE 0002 and activates `*`
 only for version 4 — in version 3, `*` is ordinary level A data. See
 [Repeating data elements](#repeating-data-elements).
@@ -297,7 +297,7 @@ EDIFACT distinguishes **envelope** segments from **body** segments:
 
 Envelope validation checks reference parity (`UNB`↔`UNZ`, `UNH`↔`UNT`),
 every service value against its ISO 9735-10 representation for syntax
-versions 1–4, and control tags in body positions. Interactive (`UI…`),
+versions 1–4 and `X`, and control tags in body positions. Interactive (`UI…`),
 security (`US…`) and other `U` tags are errors (`E055`–`E057`); anything after
 `UNZ` is `E058`. See [Validation](@/docs/validation.md).
 

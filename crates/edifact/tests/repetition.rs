@@ -93,7 +93,7 @@ fn a_separator_before_any_element_is_rejected() {
     assert!(
         matches!(
             err,
-            EdifactError::InvalidSegmentTag(_) | EdifactError::UnexpectedDataToken { .. }
+            EdifactError::InvalidSegmentTag { .. } | EdifactError::UnexpectedDataToken { .. }
         ),
         "unexpected error: {err:?}"
     );
@@ -390,4 +390,51 @@ mod typed {
             "expected RepetitionSeparatorNotDeclared, got {err:?}"
         );
     }
+}
+
+// ── syntax version X ─────────────────────────────────────────────────────────
+
+#[test]
+fn syntax_x_has_no_default_repetition_separator_on_either_path() {
+    let input = b"UNB+UNOC:X+S+R+20260101:0900+1'FTX+AAI+++A*B'UNZ+0+1'";
+    let slice = parse(input);
+    assert_eq!(slice[1].element_str(3), Some("A*B"));
+    let read: Vec<_> = edifact::from_reader(&input[..])
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(read[1].element_str(3), Some("A*B"));
+}
+
+#[test]
+fn syntax_x_with_a_una_splits_repetitions() {
+    let input = format!("{REP_UNA}UNB+UNOC:X+S+R+20260101:0900+1'RFF+ON:1*ON:2'UNZ+0+1'");
+    let segments = parse(input.as_bytes());
+    assert_eq!(segments[1].get_element(0).unwrap().repetitions().count(), 2);
+}
+
+#[test]
+fn a_syntax_x_writer_without_una_refuses_repeats() {
+    use edifact::{Charset, InterchangeHeader, Party, PreparationDateTime, SyntaxVersion};
+    let header = InterchangeHeader::new(
+        Charset::UnoC,
+        SyntaxVersion::X,
+        Party::new("S"),
+        Party::new("R"),
+        PreparationDateTime::new(2026, 1, 1, 9, 0).unwrap(),
+        "1",
+    );
+    let mut writer = Writer::new(Vec::new());
+    writer.begin_interchange(&header).unwrap();
+    let repeated = Segment::new(
+        "RFF",
+        vec![Element::of(&["ON", "1"]).and_repeat(&["ON", "2"])],
+    );
+    assert!(matches!(
+        writer.write_segment(&repeated),
+        Err(EdifactError::RepetitionSeparatorNotDeclared)
+    ));
+    writer.write_simple("FTX", &["AAI", "", "", "A*B"]).unwrap();
+    let bytes = writer.into_inner();
+    assert!(bytes.starts_with(b"UNB+UNOC:X+S+R+20260101:0900+1'"));
+    assert_eq!(parse(&bytes)[1].element_str(3), Some("A*B"));
 }

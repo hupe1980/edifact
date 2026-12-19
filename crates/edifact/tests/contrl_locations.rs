@@ -204,9 +204,15 @@ fn e006_a_bad_tag_is_12_on_element_one_in_a_message_and_33_outside() {
         only_fault(outside, &RecoveryConfig::default()),
         (UCI, None, None, None, None, None, "33", true)
     );
-    // Without a matching fault the tag error cannot be placed.
+    // From the caller (no offset) the tag error cannot be placed.
     assert_eq!(
-        at(&EdifactError::InvalidSegmentTag("XX".into()), Some(0)),
+        at(
+            &EdifactError::InvalidSegmentTag {
+                tag: "XX".into(),
+                offset: None
+            },
+            Some(0)
+        ),
         (UCI, None, None, None, None, None, "33", false)
     );
 }
@@ -974,4 +980,88 @@ fn a_location_round_trips_through_serde() {
     assert!(json.contains("\"UNH\""), "{json}");
     let back: ContrlLocation = serde_json::from_str(&json).expect("deserialise");
     assert_eq!(back, location);
+}
+
+// ── fault_locations: every fault the bytes show, in one call ─────────────────
+
+/// DE 0085 code and level of each `fault_locations()` entry.
+fn one_call(input: &[u8], config: &RecoveryConfig) -> Vec<(&'static str, ReportingLevel)> {
+    RecoveredInterchange::scan(input, config)
+        .fault_locations()
+        .iter()
+        .map(|l| (l.error().code(), l.level()))
+        .collect()
+}
+
+#[test]
+fn a_wrong_unt_count_is_found_by_the_one_call_and_rejects_the_message() {
+    use edifact::contrl::{Contrl, ContrlOptions, ContrlSubject};
+    let input = b"UNB+UNOC:3+S+R+260101:0900+IC1'\
+UNH+M1+ORDERS:D:96A:UN'BGM+220'UNT+9+M1'UNZ+1+IC1'";
+    let recovered = scan(input);
+    assert_eq!(recovered.faults().count(), 0, "every segment parses");
+    let locations = recovered.fault_locations();
+    assert_eq!(locations.len(), 1);
+    assert_eq!(
+        tuple(&locations[0]),
+        (UCM, Some(0), None, Some("UNT"), None, None, "29", true)
+    );
+    let subject = ContrlSubject::recovered(&recovered).unwrap();
+    let wire = Contrl::from_locations(&subject, &locations, &ContrlOptions::default())
+        .unwrap()
+        .with_message_reference("ACK1")
+        .unwrap()
+        .to_edifact_string()
+        .unwrap();
+    assert!(wire.contains("UCM+M1+ORDERS:D:96A:UN+4+29+UNT'"), "{wire}");
+}
+
+#[test]
+fn a_wrong_unz_reference_is_28_from_the_one_call() {
+    let input = b"UNB+UNOC:3+S+R+260101:0900+IC1'\
+UNH+M1+ORDERS:D:96A:UN'BGM+220'UNT+3+M1'UNZ+1+IC2'";
+    assert_eq!(
+        one_call(input, &RecoveryConfig::default()),
+        [("28", ReportingLevel::Interchange)]
+    );
+}
+
+#[test]
+fn a_scan_with_faults_reports_no_envelope_findings() {
+    // Message 1 has a broken tag; message 2's UNT count is wrong. The scan
+    // dropped a segment, so counts over it prove nothing: only the tag fault.
+    let input = b"UNB+UNOC:3+S+R+260101:0900+IC1'\
+UNH+M1+ORDERS:D:96A:UN'BGME03+X'UNT+3+M1'\
+UNH+M2+ORDERS:D:96A:UN'BGM+220'UNT+9+M2'UNZ+2+IC1'";
+    let codes = one_call(input, &RecoveryConfig::default());
+    assert_eq!(codes, [("12", ReportingLevel::DataElement)]);
+}
+
+#[test]
+fn a_scan_cut_by_a_limit_reports_the_limit_only() {
+    let input = b"UNB+UNOC:3+S+R+260101:0900+IC1'\
+UNH+M1+ORDERS:D:96A:UN'BGM+220'UNT+9+M1'UNZ+1+IC1'";
+    let config = RecoveryConfig::new().reader(edifact::ReaderConfig::default().max_input_bytes(40));
+    let codes = one_call(input, &config);
+    assert_eq!(codes.len(), 1, "{codes:?}");
+    assert_ne!(codes[0].0, "29");
+}
+
+#[test]
+fn a_clean_interchange_has_no_locations_and_is_acknowledged() {
+    assert!(scan(IC).fault_locations().is_empty());
+    assert!(scan(GROUPED).fault_locations().is_empty());
+}
+
+#[test]
+fn a_span_less_envelope_finding_is_placed_in_its_message() {
+    // UNH without its message identifier: E008/E021 on UNH, no span.
+    let input = b"UNB+UNOC:3+S+R+260101:0900+IC1'\
+UNH+M1'BGM+220'UNT+3+M1'UNZ+1+IC1'";
+    let locations = scan(input).fault_locations();
+    assert!(!locations.is_empty());
+    assert!(
+        locations.iter().all(|l| l.message() == Some(0)),
+        "{locations:?}"
+    );
 }

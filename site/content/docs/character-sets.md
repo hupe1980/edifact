@@ -1,6 +1,6 @@
 +++
 title = "Character Sets"
-description = "Decode UNOA-UNOK and UNOY interchanges, encode them back, and validate a payload against the repertoire its own UNB declares."
+description = "Decode UNOA-UNOL, UNOW and UNOY interchanges, encode them back, and validate a payload against the repertoire its own UNB declares."
 weight = 25
 +++
 
@@ -27,7 +27,7 @@ raw.extend_from_slice(b"ller'UNZ+0+IC1'");
 assert!(from_bytes(&raw).collect::<Result<Vec<_>, _>>().is_err());
 ```
 
-The same holds for `UNOD`…`UNOK`. `edifact` is UTF-8 throughout: decode at
+The same holds for `UNOD`…`UNOL`. `edifact` is UTF-8 throughout: decode at
 the boundary.
 
 ## Decoding a whole interchange
@@ -206,15 +206,51 @@ issue.
 | `UNOI` | ISO 8859-6 | Latin/Arabic |
 | `UNOJ` | ISO 8859-8 | Latin/Hebrew |
 | `UNOK` | ISO 8859-9 | Latin-5, Turkish |
-| `UNOY` | ISO 10646-1 | UTF-8 — the identity transform |
+| `UNOL` | ISO 8859-15 | Latin-9: Latin-1 with `€`, `Š`, `Ž`, `Œ`, `Ÿ` |
+| `UNOW` | ISO/IEC 10646 | UTF-8, syntax 4 and `X` |
+| `UNOY` | ISO/IEC 10646 | UTF-8 |
 
 `UNOX` (ISO/IEC 2022) and `KECA` are **not** supported: their stateful or
 multi-byte encodings break byte-level delimiter scanning. They report
 [`E039`](@/docs/error-reference.md#e039-unsupportedcharset).
 
-Syntax versions `1`–`4` are supported in `UNB` S001 DE 0002; any other value is
-[`E059`](@/docs/error-reference.md#e059-unsupportedsyntaxversion) from envelope
-validation.
+## Character encoding (DE 0133)
+
+`UNB` S001 DE 0133 says how the repertoire is encoded. Every decoding entry
+point reads it before decoding a payload byte:
+
+| DE 0133 | `UNOA`–`UNOL` | `UNOW`, `UNOY` |
+|---|---|---|
+| absent | single-byte default | UTF-8 |
+| `1`, `2` | single-byte default | refused |
+| `7` | UTF-8 | UTF-8 |
+| other (UCS-2, UTF-16, `ZZZ`, …) | refused | refused |
+
+A refusal is [`E062`](@/docs/error-reference.md#e062-unsupportedcharacterencoding).
+`UNOC:4::7` is UTF-8 checked against Latin-1, and the writer emits UTF-8 for
+such a header.
+
+```rust
+use edifact::decode_interchange;
+
+let raw = "UNB+UNOC:4::7+S+R+20260101:0900+1'NAD+BY+Müller'UNZ+0+1'";
+let decoded = decode_interchange(raw.as_bytes())?;
+assert_eq!(&*decoded, raw.as_bytes());
+# Ok::<(), edifact::EdifactError>(())
+```
+
+## Syntax versions
+
+`UNB` S001 DE 0002 is `1`–`4` or `X`; any other value is
+[`E059`](@/docs/error-reference.md#e059-unsupportedsyntaxversion). `X` is the
+version 3 compatible profile of version 4 (ISO 9735-11): version 3 lengths for
+DE 0008, 0014, 0051, 0074 and 0135, the 8-digit date, and no repetition
+separator unless a `UNA` declares one. These follow the JWG1 code and data
+element tables for syntax 3X; the ISO 9735-11 text itself is not public.
+
+A repertoire the version does not define (`UNOY:3`, `UNOC:1`) is a
+[`E063`](@/docs/error-reference.md#e063-repertoirenotinsyntaxversion) warning
+from charset validation; the data still decodes.
 
 A byte the repertoire leaves undefined (ISO 8859-6 has 45) is an error, never a
 replacement character. Every decoding entry point

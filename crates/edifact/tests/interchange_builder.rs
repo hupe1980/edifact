@@ -74,7 +74,9 @@ fn v4_writes_a_full_year_and_no_una_for_default_characters() {
     // Version 3 characters under version 4 differ (no repetition separator):
     // a `UNA` says so.
     let bytes = InterchangeBuilder::new(header(SyntaxVersion::V4))
-        .with_service_string_advice(ServiceStringAdvice::for_syntax_version(Some(3)))
+        .with_service_string_advice(ServiceStringAdvice::for_syntax_version(Some(
+            edifact::SyntaxVersion::V3,
+        )))
         .message_segments(owned("1"))
         .build()
         .unwrap();

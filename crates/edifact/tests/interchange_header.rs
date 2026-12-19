@@ -74,7 +74,11 @@ fn nothing_is_defaulted() {
 fn s004_and_version_are_checked() {
     assert_eq!(code("UNB+UNOC:3+S+R+261399:2599+1'"), "E060");
     assert_eq!(code("UNB+UNOC:3+S+R+260101:090000+1'"), "E049");
-    assert_eq!(code("UNB+UNOC:X+S+R+260101:0900+1'"), "E059");
+    assert_eq!(code("UNB+UNOC:9+S+R+260101:0900+1'"), "E059");
+    assert_eq!(code("UNB+UNOC:X+S+R+260101:0900+1'"), "E050");
+    let x = parse("UNB+UNOC:X+S+R+20260101:0900+1'").unwrap();
+    assert_eq!(x.syntax_version, edifact::SyntaxVersion::X);
+    assert_eq!(x.prepared.year(), Year::Full(2026));
     assert_eq!(code("UNB+UNOC:3+S+R+260101:2400+1'"), "E060");
     let leap = parse("UNB+UNOC:3+S+R+000229:0000+1'").unwrap();
     assert_eq!(leap.prepared.year(), Year::TwoDigit(0));

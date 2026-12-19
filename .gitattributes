@@ -1,0 +1,6 @@
+# Test inputs and expectations are byte-exact on every OS.
+*.edi -text
+crates/edifact/faults/** -text
+crates/edifact/tests/snapshots/** -text
+crates/edifact/benches/baselines/** -text
+*.stderr -text

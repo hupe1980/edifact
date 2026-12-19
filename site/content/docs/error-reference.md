@@ -1,11 +1,11 @@
 +++
 title = "Error Reference"
-description = "Every EdifactError variant with its stable code E001-E061 and E066-E073, the fields it carries, when it fires, and how to fix it."
+description = "Every EdifactError variant with its stable code E001-E073, the fields it carries, when it fires, and how to fix it."
 weight = 110
 +++
 
 Every error is an `EdifactError` variant with a stable, semver-protected code
-(`E001`–`E061`, `E066`–`E073`) from `err.stable_code()`. The enum is
+(`E001`–`E073`; `E064` and `E065` are unassigned) from `err.stable_code()`. The enum is
 `#[non_exhaustive]`.
 
 ## Where an error points
@@ -15,6 +15,20 @@ Every error is an `EdifactError` variant with a stable, semver-protected code
 - **`span: Span`** — a half-open byte range, on variants raised while
   validating a parsed segment. A `ValidationIssue` built from one keeps the
   range, so `miette` and editors underline the whole value.
+- **`offset: Option<usize>`** — on `E006` and `E007`, which the parser and
+  the writer share: `Some` from the parser, `None` for a tag or service
+  characters the caller gave.
+
+`err.offset()` reads any of the three: the byte offset, or the span's start.
+
+```rust
+use edifact::from_bytes;
+
+let err = from_bytes(b"BGM+220'bGM+1'").collect::<Result<Vec<_>, _>>().unwrap_err();
+assert_eq!(err.stable_code(), "E006");
+assert_eq!(err.offset(), Some(8));
+assert_eq!(err.to_string(), "invalid segment tag \"bGM\" at byte offset 8");
+```
 
 `ValidationIssue` has one positional field, `span`; `issue.start_offset()` gives
 its start.
@@ -30,15 +44,15 @@ its start.
 | E003 | `InvalidText` | Parser | `offset` |
 | E004 | `MessageCountMismatch` | Envelope validator | `span` |
 | E005 | `SegmentCountMismatch` | Envelope validator | `span` |
-| E006 | `InvalidSegmentTag` | Parser | — |
-| E007 | `InvalidUna` | Parser | — |
+| E006 | `InvalidSegmentTag` | Parser, writer | `offset` (optional) |
+| E007 | `InvalidUna` | Parser, writer | `offset` (optional) |
 | E008 | `MissingRequiredElement` | Deserializer, `required_element`, envelope validator, `InterchangeHeader` | — |
 | E009 | `InvalidUtf8` | Writer | — |
 | E010 | `Io` | Reader / Writer | — |
 | E011 | `InvalidSegmentForMessage` | Directory validator | `span` |
-| E012 | `InvalidElementCount` | Directory validator | `span` |
-| E013 | `InvalidComponentCount` | Directory validator | `span` |
-| E014 | `InvalidCodeValue` | Directory validator | `span` |
+| E012 | `InvalidElementCount` | Directory validator, envelope validator | `span` |
+| E013 | `InvalidComponentCount` | Directory validator, envelope validator | `span` |
+| E014 | `InvalidCodeValue` | Directory validator, envelope (`UNB` flags) | `span` |
 | E015 | `MissingSegment` | Directory validator | — |
 | E016 | `QualifierMismatch` | Typed deserializer | `span` |
 | E017 | `ConditionalRequirementNotMet` | Profile validator | `span` |
@@ -68,7 +82,7 @@ its start.
 | E044 | `PackageNotSupported` | Envelope validator | `span` |
 | E045 | `BlankDataElementValue` | Syntax validator | `span` |
 | E046 | `SegmentWithoutDataElements` | Syntax validator | `span` |
-| E047 | `TooManyRepetitions` | Directory validator | `span` |
+| E047 | `TooManyRepetitions` | Directory validator, envelope validator | `span` |
 | E048 | `InvalidCharacterType` | Envelope / directory validator | `span` |
 | E049 | `DataElementTooLong` | Envelope / directory validator | `span` |
 | E050 | `DataElementTooShort` | Envelope / directory validator | `span` |
@@ -83,6 +97,8 @@ its start.
 | E059 | `UnsupportedSyntaxVersion` | Envelope validator | `span` |
 | E060 | `InvalidDateTime` | Envelope validator | `span` |
 | E061 | `EmptyGroup` | Envelope validator | `span` |
+| E062 | `UnsupportedCharacterEncoding` | Decoding entry points, envelope validator | — |
+| E063 | `RepertoireNotInSyntaxVersion` | Charset validator (warning) | `span` |
 | E066 | `ActionNotPermitted` | `Contrl` constructors with `ContrlOptions` | — |
 | E067 | `InvalidContrlIdentifier` | `ContrlIdentifier` | — |
 | E068 | `SegmentNotPlaced` | `GroupResolution::findings`, `PlacementValidator` | `span` |
@@ -143,7 +159,7 @@ invalid EDIFACT text at byte offset {offset}
 
 **Fields**: `offset: usize`.
 
-**Fix**: Decode the interchange first. `UNOC`–`UNOK` are single-byte ISO 8859
+**Fix**: Decode the interchange first. `UNOC`–`UNOL` are single-byte ISO 8859
 repertoires whose high bytes are not valid UTF-8; `decode_interchange` reads the
 repertoire from `UNB` S001 and converts, copying nothing when the payload is
 already ASCII or `UNOY`. See [Character Sets](@/docs/character-sets.md).
@@ -191,12 +207,15 @@ does not match the actual count.
 ### E006 — `InvalidSegmentTag`
 
 ```text
-invalid segment tag {0:?}
+invalid segment tag {tag:?} at byte offset {offset}
 ```
 
-**When**: A segment tag that is not exactly 3 ASCII uppercase letters is encountered.
+**When**: A segment tag that is not exactly 3 ASCII uppercase letters is
+encountered, by the parser or given to the writer.
 
-**Fields**: `String` — the bad tag text.
+**Fields**: `tag: String` — the bad tag text; `offset: Option<usize>` — where
+its segment starts in the input, `None` from the writer (and the message then
+ends at the tag).
 
 **Fix**: Segment tags must match `[A-Z]{3}`. Check for leading/trailing whitespace or
 lowercase letters.
@@ -206,7 +225,7 @@ lowercase letters.
 ### E007 — `InvalidUna`
 
 ```text
-invalid UNA service string advice
+invalid UNA service string advice at byte offset {offset}
 ```
 
 **When**: The six service characters after `UNA` are not usable: the active ones
@@ -214,6 +233,10 @@ invalid UNA service string advice
 repetition separator other than space) must be mutually distinct, printable,
 non-alphanumeric ASCII. The decimal mark is not checked. Fewer than six
 characters is `E001`.
+
+**Fields**: `offset: Option<usize>` — where the `UNA` starts in the input
+(after a byte order mark or whitespace), `None` when the service characters
+came from the caller.
 
 **Fix**: Correct the `UNA`; the default is `UNA:+.? '`.
 
@@ -284,7 +307,8 @@ segment {tag} has {actual} elements, expected between {min} and {max}
 ```
 
 **When**: Directory validation found an element count outside the allowed `[min, max]`
-range.
+range. The envelope validator reports it for a service segment with more data
+elements than ISO 9735 defines (`UNT+3+1+X`).
 
 **Fields**: `tag`, `min`, `max`, `actual`, `span: Span`.
 
@@ -308,6 +332,9 @@ segment {tag} element {element_index} has {actual} components, expected {expecte
    valid: conditional components may be omitted, and trailing empty components
    are stripped first per ISO 9735-1 §8.8.3.
 
+The envelope validator applies the second check to service segments: a simple
+element with a component (`UNH+1:X+…`) is `E013`.
+
 **Fields**: `tag`, `element_index`, `expected: u8` (the exact or maximum count),
 `actual: u8`, `span: Span`.
 
@@ -322,6 +349,11 @@ segment {tag} element {element_index}: '{value}' is not a valid code (code list 
 ```
 
 **When**: A field that should hold a code-list value contains an unrecognised code.
+
+In a message segment (a directory code list) it is a **warning**: extension
+codes are common and the value is readable. In a service segment (`UN?`, an
+ISO 9735 code list such as DE 0031 in `UNB`) it is an **error**, and
+`validate_envelope` refuses the interchange.
 
 **Fields**: `tag`, `element_index`, `value`, `code_list`, `span: Span`, `suggestion: Option<&'static str>`.
 
@@ -552,11 +584,11 @@ validation failed with {error_count} error(s)
 ### E031 — `UnrecognisedSyntaxIdentifier`
 
 ```text
-unrecognised syntax identifier 'XXXX': expected UNOA-UNOK or UNOY
+unrecognised syntax identifier 'XXXX': expected UNOA-UNOL, UNOW or UNOY
 ```
 
 **When**: `UNB` S001 DE 0001 names a repertoire this crate does not recognise.
-It recognises `UNOA`–`UNOK` and `UNOY`; `UNOX` and `KECA` are refused with
+It recognises `UNOA`–`UNOL`, `UNOW` and `UNOY`; `UNOX` and `KECA` are refused with
 [E039](#e039-unsupportedcharset).
 
 **Fields**: `0: String` — the offending identifier.
@@ -897,7 +929,7 @@ segment RFF element 0 occurs 3 times, at most 1 allowed
 ```
 
 **When**: A data element occurred more times than its definition's `max_repeat`
-allows. ISO 9735-1 §7.6 requires a segment specification to state each element's
+allows; for a service segment, the envelope validator reports it. ISO 9735-1 §7.6 requires a segment specification to state each element's
 maximum number of occurrences.
 
 **Fields**: `tag`, `element_index`, `max: u8`, `actual: usize`, `span: Span`.
@@ -1135,12 +1167,11 @@ own. Reported by `CONTRL` as code 33 on `UCI`.
 ### E059 — `UnsupportedSyntaxVersion`
 
 ```text
-UNB S001 DE 0002 syntax version "9" is not supported; expected 1, 2, 3 or 4
+UNB S001 DE 0002 syntax version "9" is not supported; expected 1, 2, 3, 4 or X
 ```
 
-**When**: DE 0002 is anything but `1`, `2`, `3` or `4` — syntax `X` included.
-Reported once; representations that differ between versions then accept either
-form.
+**When**: DE 0002 is anything but `1`, `2`, `3`, `4` or `X`. Reported once;
+representations that differ between versions then accept either form.
 
 **Fields**: `value: String`, `span: Span` (DE 0002).
 
@@ -1180,6 +1211,44 @@ group G1 contains no message
 
 **Fix**: Put at least one message in the group, or omit it. Reported by
 `CONTRL` as code 32 on the group's `UCF`.
+
+---
+
+### E062 — `UnsupportedCharacterEncoding`
+
+```text
+character encoding '5' (UNB S001 DE 0133) is not supported for UNOY
+```
+
+**When**: DE 0133 names an encoding other than the repertoire's single-byte
+default (absent, `1`, `2`) or UTF-8 (`7`): UCS-2, UCS-4, UTF-16, `ZZZ` or an
+unknown code. `1` and `2` are refused for `UNOW` and `UNOY`. Every decoding
+entry point refuses before decoding a payload byte; the envelope validator
+reports it for undecoded segments.
+
+**Fields**: `syntax_identifier: String`, `encoding: String`.
+
+**Fix**: Ask the partner for UTF-8 (`7`) or the single-byte default, or
+transcode first. Reported by `CONTRL` as code 46 on `UCI`.
+
+---
+
+### E063 — `RepertoireNotInSyntaxVersion`
+
+```text
+repertoire UNOY is not defined in syntax version 3
+```
+
+**When**: DE 0001 names a repertoire the declared version does not define.
+`UNOA` and `UNOB` exist in every version, `UNOC`–`UNOF` from version 3, `UNOW`
+in 4 and `X`, the others in 4 only. A warning from charset validation: the data
+still decodes.
+
+**Fields**: `syntax_identifier: String`, `version: SyntaxVersion`,
+`span: Span` (DE 0001).
+
+**Fix**: Declare a version that defines the repertoire. Reported by `CONTRL` as
+code 2 on `UCI`.
 
 ---
 

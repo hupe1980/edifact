@@ -61,9 +61,9 @@
   "description": {{ config.description | json_encode | safe }},
   "url": {{ config.base_url | json_encode | safe }},
   "codeRepository": {{ config.extra.repository | json_encode | safe }},
-  "programmingLanguage": "Rust",
-  "runtimePlatform": "Rust",
-  "license": "https://spdx.org/licenses/MIT.html",
+  "programmingLanguage": ["Rust", "Python"],
+  "license": ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"],
+  "keywords": "EDIFACT, UN/EDIFACT, ISO 9735, EDI, parser, CONTRL, Rust, Python",
   "author": { "@type": "Person", "name": {{ config.author | json_encode | safe }} }
 }
 </script>

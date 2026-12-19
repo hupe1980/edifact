@@ -5,7 +5,8 @@ use crate::validator::{
     MessagePositions, ValidationLayer, ValidationRuleContext, Validator, report_error_at,
 };
 use crate::{
-    EdifactError, FindingKind, Segment, ValidationIssue, ValidationReport, ValidationSeverity,
+    EdifactError, FindingKind, Segment, SyntaxVersion, ValidationIssue, ValidationReport,
+    ValidationSeverity,
 };
 use std::sync::Arc;
 
@@ -204,6 +205,66 @@ impl std::fmt::Display for Repr {
     }
 }
 
+/// `an..35`, `n8`, `a1`: the directory's spelling, as [`Display`] writes it.
+///
+/// ```
+/// use edifact::Repr;
+///
+/// let repr: Repr = "an..35".parse()?;
+/// assert_eq!(repr, Repr::an_up_to(35));
+/// assert_eq!("n8".parse::<Repr>()?, Repr::n(8));
+/// assert!("x..3".parse::<Repr>().is_err());
+/// assert!("an..0".parse::<Repr>().is_err());
+/// # Ok::<(), edifact::ParseReprError>(())
+/// ```
+///
+/// [`Display`]: std::fmt::Display
+impl std::str::FromStr for Repr {
+    type Err = ParseReprError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let error = || ParseReprError(text.to_owned());
+        let (kind, rest) = if let Some(rest) = text.strip_prefix("an") {
+            (ReprKind::Alphanumeric, rest)
+        } else if let Some(rest) = text.strip_prefix('a') {
+            (ReprKind::Alphabetic, rest)
+        } else if let Some(rest) = text.strip_prefix('n') {
+            (ReprKind::Numeric, rest)
+        } else {
+            return Err(error());
+        };
+        let (fixed, digits) = match rest.strip_prefix("..") {
+            Some(digits) => (false, digits),
+            None => (true, rest),
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(error());
+        }
+        let max: u16 = digits.parse().map_err(|_| error())?;
+        if max == 0 {
+            return Err(error());
+        }
+        Ok(Self { kind, max, fixed })
+    }
+}
+
+/// A representation that is not `a`, `n` or `an`, optionally `..`, then a
+/// length from 1 to 65535.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseReprError(String);
+
+impl std::fmt::Display for ParseReprError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "invalid representation {:?}: expected a, n or an, optionally .., then a length",
+            crate::error::escape_control(&self.0)
+        )
+    }
+}
+
+impl std::error::Error for ParseReprError {}
+
 /// Whether `value` is one of the numeric forms ISO 9735-1 §10 admits.
 ///
 /// §10 takes ISO 6093's representations and subtracts: "The space character and
@@ -357,13 +418,10 @@ impl ComponentRef {
     ///
     /// Several standard composites carry the same data element several times
     /// over: `C080 PARTY NAME` is `3036` five times followed by `3045`, `C059
-    /// STREET` is `3042` four times.  Spelling that out as five separate
-    /// [`new`][Self::new] entries made the code count as five positions, so
-    /// [`resolve_code`][SegmentLayout::resolve_code] reported it
-    /// [ambiguous][EdifactError::AmbiguousDataElement] and the component could
-    /// not be code-addressed at all — a faithful declaration was punished, and
-    /// the only way to use named access was to declare the composite
-    /// incompletely and disagree with the directory it claims to model.
+    /// STREET` is `3042` four times. As five separate [`new`][Self::new]
+    /// entries the code would be five positions, and
+    /// [`resolve_code`][SegmentLayout::resolve_code] would report it
+    /// [ambiguous][EdifactError::AmbiguousDataElement].
     ///
     /// One `repeated` entry is one position, so `3036` resolves to occurrence 1
     /// — what "the party name" means in every real message — while the
@@ -1716,7 +1774,7 @@ impl OwnedSegmentDef {
         elements: Vec<OwnedElementRef>,
     ) -> Result<Self, EdifactError> {
         if tag.len() != 3 || !tag.bytes().all(|b| b.is_ascii_uppercase()) {
-            return Err(EdifactError::InvalidSegmentTag(tag));
+            return Err(EdifactError::InvalidSegmentTag { tag, offset: None });
         }
         Ok(Self {
             tag,
@@ -2151,7 +2209,7 @@ impl SegmentDefRef<'_> {
         &self,
         element: usize,
         component: usize,
-        syntax_version: Option<u8>,
+        syntax_version: Option<SyntaxVersion>,
     ) -> Option<ReprRequirement> {
         let position = u8::try_from(element.checked_add(1)?).ok()?;
         let component_position = u8::try_from(component.checked_add(1)?).ok()?;
@@ -2160,7 +2218,12 @@ impl SegmentDefRef<'_> {
                 let element = d.elements.iter().find(|e| e.position == position)?;
                 if element.components.is_empty() {
                     return if component == 0 {
-                        select_repr(element.repr(), element.repr_from_v4(), syntax_version)
+                        select_repr(
+                            element.repr(),
+                            element.repr_from_v4(),
+                            element.data_element(),
+                            syntax_version,
+                        )
                     } else {
                         None
                     };
@@ -2175,6 +2238,7 @@ impl SegmentDefRef<'_> {
                 select_repr(
                     component_ref.repr(),
                     component_ref.repr_from_v4(),
+                    component_ref.data_element(),
                     syntax_version,
                 )
             }
@@ -2185,6 +2249,7 @@ impl SegmentDefRef<'_> {
                         select_repr(
                             OwnedElementRef::repr(element),
                             OwnedElementRef::repr_from_v4(element),
+                            element.data_element(),
                             syntax_version,
                         )
                     } else {
@@ -2199,6 +2264,7 @@ impl SegmentDefRef<'_> {
                 select_repr(
                     component_ref.repr(),
                     component_ref.repr_from_v4(),
+                    component_ref.data_element(),
                     syntax_version,
                 )
             }
@@ -2226,29 +2292,17 @@ impl SegmentDefRef<'_> {
     }
 }
 
-/// Read the syntax version number from `UNB` S001 DE 0002.
+/// Read the syntax version from `UNB` S001 DE 0002.
 ///
-/// `None` when the slice carries no readable `UNB` — a message window, say.
-fn detect_syntax_version(segments: &[Segment<'_>]) -> Option<u8> {
+/// `None` when the slice carries no readable `UNB` (a message window, say) or
+/// DE 0002 is not a version this crate knows; the envelope reports the latter
+/// as `E059`.
+fn detect_syntax_version(segments: &[Segment<'_>]) -> Option<SyntaxVersion> {
     segments
         .iter()
         .find(|s| s.tag == "UNB")
         .and_then(|unb| unb.component_str(0, 1))
-        .and_then(supported_syntax_version)
-}
-
-/// DE 0002 as a supported syntax version: `1`–`4` (ISO 9735-1:2002 §2).
-///
-/// Anything else — syntax `X` included — is `None`, which selects the union of
-/// both representation forms. The envelope reports such a value as `E059`.
-pub(crate) fn supported_syntax_version(value: &str) -> Option<u8> {
-    match value {
-        "1" => Some(1),
-        "2" => Some(2),
-        "3" => Some(3),
-        "4" => Some(4),
-        _ => None,
-    }
+        .and_then(SyntaxVersion::from_code)
 }
 
 /// Presence (`E008`/`E021`), class (`E048`) and length (`E049`/`E050`) of
@@ -2260,7 +2314,7 @@ pub(crate) fn supported_syntax_version(value: &str) -> Option<u8> {
 /// [`service::lookup`](crate::service::lookup) does not know yields nothing.
 pub(crate) fn check_service_segment(
     seg: &Segment<'_>,
-    syntax_version: Option<u8>,
+    syntax_version: Option<SyntaxVersion>,
     out: &mut Vec<EdifactError>,
 ) {
     let Some(def) = crate::service::lookup(seg.tag()) else {
@@ -2268,7 +2322,64 @@ pub(crate) fn check_service_segment(
     };
     let def = SegmentDefRef::Static(def);
     collect_presence_issues(seg, &def, out);
+    collect_service_structure_issues(seg, &def, out);
     collect_representation_issues(seg, &def, syntax_version, false, out);
+}
+
+/// Too many constituents in a service segment (DE 0085 `16`, ISO 9735-1:2002
+/// §7.5, §8): `E012` for an element after the last one defined, `E013` for a
+/// component after the last one defined (one for a simple element), `E047`
+/// for a repetition beyond the element's maximum.
+///
+/// Upper bounds only: an absent mandatory constituent is `E008`/`E021`, and
+/// trailing empty constituents are the syntax layer's `E051` warning, so
+/// neither is counted here.
+fn collect_service_structure_issues(
+    seg: &Segment<'_>,
+    def: &SegmentDefRef<'_>,
+    out: &mut Vec<EdifactError>,
+) {
+    let present = seg
+        .elements
+        .iter()
+        .rposition(|e| e.repetitions().flatten().any(|(v, _)| !v.is_empty()))
+        .map_or(0, |last| last + 1);
+    let max = def.max_element_position();
+    if present > max {
+        out.push(EdifactError::InvalidElementCount {
+            tag: seg.tag().to_owned(),
+            min: def.last_mandatory_position(),
+            max,
+            actual: present,
+            span: seg.element_span(max).unwrap_or(seg.span),
+        });
+    }
+    for (index, element) in seg.elements.iter().enumerate().take(max) {
+        let Some(max_repeat) = def.max_repeat_at(index) else {
+            continue; // a gap in the definition: nothing to bound
+        };
+        let declared = def.declared_component_count(index).unwrap_or(1);
+        let actual = DirectoryValidator::effective_component_count(seg, index).unwrap_or(u8::MAX);
+        if actual > declared {
+            out.push(EdifactError::InvalidComponentCount {
+                tag: seg.tag().to_owned(),
+                element_index: index,
+                expected: declared,
+                actual,
+                span: seg.element_span(index).unwrap_or(seg.span),
+            });
+        }
+        let repeats = element.repeat_count();
+        if max_repeat > 0 && repeats > usize::from(max_repeat) {
+            out.push(EdifactError::TooManyRepetitions {
+                tag: seg.tag().to_owned(),
+                element_index: index,
+                max: max_repeat,
+                actual: repeats,
+                span: element.span,
+            });
+        }
+    }
 }
 
 /// `E008` for every absent mandatory element, `E021` for every absent
@@ -2325,7 +2436,7 @@ fn collect_presence_issues(
 fn collect_representation_issues(
     seg: &Segment<'_>,
     def: &SegmentDefRef<'_>,
-    syntax_version: Option<u8>,
+    syntax_version: Option<SyntaxVersion>,
     insignificant: bool,
     out: &mut Vec<EdifactError>,
 ) {
@@ -2440,22 +2551,24 @@ fn collect_insignificant_characters(
     });
 }
 
-/// Pick the representation that applies to `syntax_version`.
+/// Pick the representation of data element `data_element` that applies to
+/// `syntax_version`.
 ///
-/// Version 4 onward uses `from_v4` when the definition states one. An unknown
+/// See [`SyntaxVersion`] for which form each version takes. An unknown
 /// version accepts either, because a definition that distinguishes them is
-/// distinguishing a real incompatibility — guessing would reject conformant data
-/// from whichever version we guessed against.
+/// distinguishing a real incompatibility — guessing would reject conformant
+/// data from whichever version we guessed against.
 fn select_repr(
     base: Option<Repr>,
     from_v4: Option<Repr>,
-    syntax_version: Option<u8>,
+    data_element: &str,
+    syntax_version: Option<SyntaxVersion>,
 ) -> Option<ReprRequirement> {
     match (base, from_v4) {
         (_, None) => base.map(ReprRequirement::single),
         (None, Some(v4)) => Some(ReprRequirement::single(v4)),
         (Some(base), Some(v4)) => Some(match syntax_version {
-            Some(version) if version >= 4 => ReprRequirement::single(v4),
+            Some(version) if version.uses_v4_form(data_element) => ReprRequirement::single(v4),
             Some(_) => ReprRequirement::single(base),
             None => ReprRequirement {
                 primary: base,
@@ -2518,13 +2631,15 @@ pub struct DirectoryValidator {
     ///
     /// When `Some`, takes precedence over `segment_lookup` for tag resolution.
     owned_defs: Option<Arc<Vec<OwnedSegmentDef>>>,
-    /// Tag -> index into `owned_defs`.  Without this, `resolve_def` was a linear
-    /// scan per segment, making validation O(n_segments x n_definitions).
+    /// Tag -> index into `owned_defs`, so `resolve_def` is O(1) per segment.
     owned_index: Option<Arc<std::collections::HashMap<String, usize>>>,
     is_code_valid: IsCodeValidFn,
     suggest_code: SuggestCodeFn,
     expected_components: ExpectedComponentsFn,
     code_list_rules: CodeListRulesFn,
+    /// Code lists given as data ([`DirectoryValidatorBuilder::code_list`]):
+    /// they replace the hook-based rules when present.
+    data_code_lists: Option<Arc<DataCodeLists>>,
     additional_structure_rule: Option<AdditionalStructureRuleFn>,
     /// Configurable mapping from message type to required segment tags.
     required_segments: RequiredSegmentsFn,
@@ -2565,6 +2680,7 @@ impl DirectoryValidator {
             suggest_code: Arc::new(suggest_code),
             expected_components: Arc::new(expected_components),
             code_list_rules: Arc::new(base_code_list_rules),
+            data_code_lists: None,
             additional_structure_rule: additional_structure_rule
                 .map(|f| Arc::new(f) as AdditionalStructureRuleFn),
             required_segments: Arc::new(default_required_segments),
@@ -2605,6 +2721,7 @@ impl DirectoryValidator {
             suggest_code: Arc::new(|_de: &str, _code: &str| None),
             expected_components: Arc::new(|_tag: &str, _idx: usize| None),
             code_list_rules: Arc::new(base_code_list_rules),
+            data_code_lists: None,
             additional_structure_rule: None,
             required_segments: Arc::new(default_required_segments),
             message_type: None,
@@ -2620,10 +2737,8 @@ impl DirectoryValidator {
     /// loaded from an external source at startup (JSON, database, YAML, …) rather
     /// than being known at compile time.
     ///
-    /// Code-list checks are **disabled** by default; enable them by chaining
-    /// [`with_code_list_rules`][Self::with_code_list_rules] and setting
-    /// `is_code_valid` via a custom [`new`][Self::new] call or by subclassing
-    /// the builder.
+    /// Code-list checks are **disabled** by default; give code lists as data
+    /// with [`DirectoryValidatorBuilder::code_list`].
     ///
     /// # Example
     ///
@@ -2655,6 +2770,7 @@ impl DirectoryValidator {
             suggest_code: Arc::new(|_de: &str, _code: &str| None),
             expected_components: Arc::new(|_tag: &str, _idx: usize| None),
             code_list_rules: Arc::new(base_code_list_rules),
+            data_code_lists: None,
             additional_structure_rule: None,
             required_segments: Arc::new(default_required_segments),
             message_type: None,
@@ -2696,7 +2812,11 @@ impl DirectoryValidator {
         self
     }
 
-    /// Configure whether unknown segment tags should be rejected.
+    /// Configure whether unknown segment tags should be rejected (`E011`).
+    ///
+    /// Service segments (`UN?` tags) are never unknown: ISO 9735 defines
+    /// them and the envelope layer checks them, so a directory may leave them
+    /// out.
     pub fn enforce_known_tags(mut self, enforce: bool) -> Self {
         self.enforce_known_tags = enforce;
         self
@@ -2802,12 +2922,8 @@ impl DirectoryValidator {
         }
     }
 
-    /// Enforce each element's declared maximum number of occurrences.
-    ///
-    /// `max_repeat` had been carried on every `ElementRef` since the type
-    /// existed, exposed by a getter, and read by nothing — so a definition that
-    /// said "this element occurs once" constrained nothing at all, and a caller
-    /// who wrote it believed otherwise.
+    /// Enforce each element's declared maximum number of occurrences
+    /// (`max_repeat`).
     fn collect_repetition_issues(
         &self,
         seg: &Segment<'_>,
@@ -2837,6 +2953,10 @@ impl DirectoryValidator {
     }
 
     fn collect_code_list_issues(&self, seg: &Segment<'_>, out: &mut Vec<EdifactError>) {
+        if let Some(lists) = &self.data_code_lists {
+            lists.check(seg, out);
+            return;
+        }
         for (elem_idx, comp_idx, de) in (self.code_list_rules)(seg.tag()) {
             let value = seg
                 .get_element(*elem_idx)
@@ -2883,7 +3003,7 @@ impl DirectoryValidator {
     fn collect_segment_issues(
         &self,
         seg: &Segment<'_>,
-        syntax_version: Option<u8>,
+        syntax_version: Option<SyntaxVersion>,
         out: &mut Vec<EdifactError>,
     ) {
         if !self.structure_checks && !self.code_list_checks {
@@ -2891,7 +3011,10 @@ impl DirectoryValidator {
         }
 
         let Some(def) = self.resolve_def(seg.tag()) else {
-            if self.structure_checks && self.enforce_known_tags {
+            // ISO 9735 reserves every `UN?` tag for service segments: the
+            // syntax defines them and the envelope layer checks them, so a
+            // directory that leaves them out does not make them unknown.
+            if self.structure_checks && self.enforce_known_tags && !seg.tag().starts_with("UN") {
                 out.push(EdifactError::InvalidSegmentForMessage {
                     tag: seg.tag().to_owned(),
                     message_type: self
@@ -3060,6 +3183,48 @@ impl Validator for DirectoryValidator {
 pub struct DirectoryValidatorBuilder {
     directory_id: Option<String>,
     segments: Vec<OwnedSegmentDef>,
+    code_lists: std::collections::HashMap<String, std::collections::HashSet<String>>,
+}
+
+/// Code lists given as data, resolved to positions per segment tag when the
+/// validator is built.
+#[derive(Debug)]
+struct DataCodeLists {
+    /// Per tag: (element, component, data element) for every position whose
+    /// data element has a list.
+    positions: std::collections::HashMap<String, Vec<(usize, usize, String)>>,
+    codes: std::collections::HashMap<String, std::collections::HashSet<String>>,
+}
+
+impl DataCodeLists {
+    fn check(&self, seg: &Segment<'_>, out: &mut Vec<EdifactError>) {
+        let Some(positions) = self.positions.get(seg.tag()) else {
+            return;
+        };
+        for (element, component, data_element) in positions {
+            let Some(codes) = self.codes.get(data_element) else {
+                continue;
+            };
+            let Some(el) = seg.get_element(*element) else {
+                continue;
+            };
+            for occurrence in el.repetitions() {
+                let Some((value, span)) = occurrence.get(*component) else {
+                    continue;
+                };
+                if !value.is_empty() && !codes.contains(value.as_ref()) {
+                    out.push(EdifactError::InvalidCodeValue {
+                        tag: seg.tag().to_owned(),
+                        element_index: *element,
+                        value: value.to_string(),
+                        code_list: data_element.clone(),
+                        span: *span,
+                        suggestion: None,
+                    });
+                }
+            }
+        }
+    }
 }
 
 impl DirectoryValidatorBuilder {
@@ -3071,6 +3236,7 @@ impl DirectoryValidatorBuilder {
         Self {
             directory_id: Some(directory_id.into()),
             segments: Vec::new(),
+            code_lists: std::collections::HashMap::new(),
         }
     }
 
@@ -3089,16 +3255,83 @@ impl DirectoryValidatorBuilder {
         self
     }
 
+    /// Give the valid codes of `data_element` (e.g. `"1001"`).
+    ///
+    /// Every position of every segment in this directory that carries
+    /// `data_element` is checked against the list, each occurrence of a
+    /// repeated element included; an empty value is not checked (status is).
+    /// A value outside the list is [`EdifactError::InvalidCodeValue`]
+    /// (`E014`, a warning). Giving any list turns code-list checks on. Calling this
+    /// again for the same data element adds to its list.
+    ///
+    /// ```
+    /// use edifact::{
+    ///     DirectoryValidatorBuilder, OwnedElementRef, OwnedSegmentDef, Status, Validator,
+    ///     ValidationReport, ValidationRuleContext, from_bytes,
+    /// };
+    ///
+    /// let bgm = OwnedSegmentDef::try_new(
+    ///     "BGM".into(),
+    ///     "Beginning of message".into(),
+    ///     vec![OwnedElementRef::try_new(1, "1001".into(), Status::Mandatory, 1)?],
+    /// )?;
+    /// let directory = DirectoryValidatorBuilder::new("orders")
+    ///     .add_segment(bgm)
+    ///     .code_list("1001", ["220", "105"])
+    ///     .build();
+    ///
+    /// let segments = from_bytes(b"BGM+999'").collect::<Result<Vec<_>, _>>()?;
+    /// let mut report = ValidationReport::default();
+    /// directory.validate_batch(&segments, &mut report, &ValidationRuleContext::empty());
+    /// // A warning: extension codes outside a list are common.
+    /// assert_eq!(report.warnings()[0].error_code(), Some("E014"));
+    /// # Ok::<(), edifact::EdifactError>(())
+    /// ```
+    #[must_use]
+    pub fn code_list<I, S>(mut self, data_element: impl Into<String>, codes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.code_lists
+            .entry(data_element.into())
+            .or_default()
+            .extend(codes.into_iter().map(Into::into));
+        self
+    }
+
     /// Build the [`DirectoryValidator`].
     ///
     /// Returns a validator backed by the accumulated [`OwnedSegmentDef`]s.
-    /// Code-list checks are disabled by default; chain
-    /// [`DirectoryValidator::with_code_list_rules`] on the returned value to
-    /// enable them.
+    /// Code-list checks are on when a [`code_list`][Self::code_list] was
+    /// given, off otherwise.
     pub fn build(self) -> DirectoryValidator {
+        let data_code_lists = (!self.code_lists.is_empty()).then(|| {
+            let positions = self
+                .segments
+                .iter()
+                .map(|def| {
+                    let slots = def
+                        .slots()
+                        .into_iter()
+                        .filter(|slot| self.code_lists.contains_key(&slot.data_element))
+                        .map(|slot| (slot.element, slot.component.unwrap_or(0), slot.data_element))
+                        .collect();
+                    (def.tag.clone(), slots)
+                })
+                .collect();
+            Arc::new(DataCodeLists {
+                positions,
+                codes: self.code_lists,
+            })
+        });
         let mut validator = DirectoryValidator::from_owned_definitions(self.segments);
         if let Some(id) = self.directory_id {
             validator.directory_id = id;
+        }
+        if data_code_lists.is_some() {
+            validator.code_list_checks = true;
+            validator.data_code_lists = data_code_lists;
         }
         validator
     }
@@ -3262,28 +3495,32 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let unb = b"UNB+UNOC:3+S::ABCDEFGHIJKLMNO+R+260101:0900+1'";
-        assert_eq!(check(unb, Some(3)), ["E049"]);
-        assert_eq!(check(unb, Some(4)), ["E050"]);
+        assert_eq!(check(unb, Some(SyntaxVersion::V3)), ["E049"]);
+        assert_eq!(check(unb, Some(SyntaxVersion::V4)), ["E050"]);
         assert!(check(unb, None).is_empty());
         // Leading zeroes are E053 only in the DirectoryValidator.
-        assert!(check(b"UNT+0003+1'", Some(3)).is_empty());
+        assert!(check(b"UNT+0003+1'", Some(SyntaxVersion::V3)).is_empty());
         // Missing mandatory element and component.
-        assert_eq!(check(b"UNH+1+ORDERS:D'", Some(3)), ["E021", "E021"]);
-        assert_eq!(check(b"UNZ++1'", Some(3)), ["E008"]);
+        assert_eq!(
+            check(b"UNH+1+ORDERS:D'", Some(SyntaxVersion::V3)),
+            ["E021", "E021"]
+        );
+        assert_eq!(check(b"UNZ++1'", Some(SyntaxVersion::V3)), ["E008"]);
         // Not a service segment: nothing.
-        assert!(check(b"BGM+220'", Some(3)).is_empty());
+        assert!(check(b"BGM+220'", Some(SyntaxVersion::V3)).is_empty());
     }
 
     #[test]
-    fn only_versions_one_to_four_are_supported() {
+    fn versions_one_to_four_and_x_are_supported() {
         for (value, expected) in [
-            ("1", Some(1)),
-            ("4", Some(4)),
-            ("X", None),
+            ("1", Some(SyntaxVersion::V1)),
+            ("4", Some(SyntaxVersion::V4)),
+            ("X", Some(SyntaxVersion::X)),
+            ("x", None),
             ("9", None),
             ("", None),
         ] {
-            assert_eq!(supported_syntax_version(value), expected, "{value}");
+            assert_eq!(SyntaxVersion::from_code(value), expected, "{value}");
         }
     }
 }

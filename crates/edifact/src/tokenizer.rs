@@ -123,14 +123,17 @@ impl ServiceStringAdvice {
     /// [`EdifactError::UnexpectedEof`]: crate::EdifactError::UnexpectedEof
     /// [`EdifactError::InvalidUna`]: crate::EdifactError::InvalidUna
     pub fn from_bytes(input: &[u8]) -> Result<Self, crate::error::EdifactError> {
-        if let (_, Head::TruncatedUna) = classify_head(input) {
+        let (start, head) = classify_head(input);
+        if head == Head::TruncatedUna {
             return Err(crate::error::EdifactError::UnexpectedEof {
                 offset: input.len(),
             });
         }
         let ssa = Self::from_bytes_unchecked(input);
         if !ssa.is_valid() {
-            return Err(crate::error::EdifactError::InvalidUna);
+            return Err(crate::error::EdifactError::InvalidUna {
+                offset: Some(start),
+            });
         }
         Ok(ssa)
     }
@@ -210,21 +213,23 @@ impl ServiceStringAdvice {
     /// # Example
     ///
     /// ```
-    /// use edifact::ServiceStringAdvice;
+    /// use edifact::{ServiceStringAdvice, SyntaxVersion};
     ///
-    /// assert!(ServiceStringAdvice::for_syntax_version(Some(4)).is_repetition_active());
-    /// assert!(!ServiceStringAdvice::for_syntax_version(Some(3)).is_repetition_active());
-    /// assert!(!ServiceStringAdvice::for_syntax_version(None).is_repetition_active());
+    /// let advice = |v| ServiceStringAdvice::for_syntax_version(v).is_repetition_active();
+    /// assert!(advice(Some(SyntaxVersion::V4)));
+    /// assert!(!advice(Some(SyntaxVersion::V3)));
+    /// assert!(!advice(Some(SyntaxVersion::X)));
+    /// assert!(!advice(None));
     /// ```
     #[must_use]
-    pub const fn for_syntax_version(version: Option<u8>) -> Self {
+    pub const fn for_syntax_version(version: Option<crate::SyntaxVersion>) -> Self {
         Self {
             element_sep: b'+',
             component_sep: b':',
             release_char: b'?',
             decimal_mark: b'.',
             repetition_sep: match version {
-                Some(4) => b'*',
+                Some(version) if version.repetition_by_default() => b'*',
                 _ => b' ',
             },
             segment_term: b'\'',
@@ -380,7 +385,7 @@ pub(crate) fn is_valid_segment_tag(tag: &str) -> bool {
 ///
 /// The reader path calls this on the bytes of the first segment, which is what
 /// makes both paths take the repetition separator from the head `UNB` only.
-pub(crate) fn sniff_syntax_version(input: &[u8]) -> Option<u8> {
+pub(crate) fn sniff_syntax_version(input: &[u8]) -> Option<crate::SyntaxVersion> {
     let pos = prologue_len(input);
     // `UNB+` — the element separator is the §5.1 default, because a UNA that
     // changed it would have been used instead of this function.
@@ -395,10 +400,7 @@ pub(crate) fn sniff_syntax_version(input: &[u8]) -> Option<u8> {
         .unwrap_or(s001.len());
     let mut components = s001[..end].split(|&b| b == b':');
     let _identifier = components.next()?;
-    match components.next()? {
-        [digit @ b'1'..=b'9'] => Some(digit - b'0'),
-        _ => None,
-    }
+    crate::SyntaxVersion::from_bytes(components.next()?)
 }
 
 /// Token produced by [`Tokenizer`].
@@ -798,10 +800,15 @@ impl<'a> Tokenizer<'a> {
         }
         // Record segment start for the size-limit check in read_value.
         self.segment_start = start;
-        let tag = std::str::from_utf8(tag_bytes)
-            .map_err(|_| EdifactError::InvalidSegmentTag(format!("{tag_bytes:?}")))?;
+        let tag = std::str::from_utf8(tag_bytes).map_err(|_| EdifactError::InvalidSegmentTag {
+            tag: format!("{tag_bytes:?}"),
+            offset: Some(start),
+        })?;
         if !is_valid_segment_tag(tag) {
-            return Err(EdifactError::InvalidSegmentTag(tag.to_owned()));
+            return Err(EdifactError::InvalidSegmentTag {
+                tag: tag.to_owned(),
+                offset: Some(start),
+            });
         }
         self.state = TokState::InSegment;
         Ok(Some(Token::SegmentTag {
@@ -1044,12 +1051,20 @@ mod tests {
             );
         }
         // Not a valid prefix: the tag itself is the fault.
-        for (input, tag) in [(&b"u"[..], "u"), (b"U1", "U1"), (b"U'", "U")] {
+        for (input, tag, offset) in [
+            (&b"u"[..], "u", 0),
+            (b"U1", "U1", 0),
+            (b"U'", "U", 0),
+            (b"BGM+1'bGM'", "bGM", 6),
+        ] {
             let result = Tokenizer::new(input, ServiceStringAdvice::default())
                 .collect::<Result<Vec<_>, _>>();
             assert_eq!(
                 result,
-                Err(EdifactError::InvalidSegmentTag(tag.to_owned())),
+                Err(EdifactError::InvalidSegmentTag {
+                    tag: tag.to_owned(),
+                    offset: Some(offset),
+                }),
                 "{input:?}"
             );
         }
