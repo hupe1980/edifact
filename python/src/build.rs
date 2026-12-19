@@ -316,12 +316,16 @@ impl InterchangeBuilder {
     fn build<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let state = lock(&self.state)?;
         check_usable(&state)?;
-        let mut builder = edifact::InterchangeBuilder::new(state.header.clone());
-        for message in &state.messages {
-            builder = builder.message_segments(message.clone());
-        }
+        let (header, messages) = (&state.header, &state.messages);
+        // Copying the messages is most of the work: it runs without the GIL too.
         let bytes = py
-            .detach(|| builder.build())
+            .detach(|| {
+                let mut builder = edifact::InterchangeBuilder::new(header.clone());
+                for message in messages {
+                    builder = builder.message_segments(message.clone());
+                }
+                builder.build()
+            })
             .map_err(|error| write_error(&error))?;
         Ok(PyBytes::new(py, &bytes))
     }
