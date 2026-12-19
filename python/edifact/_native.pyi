@@ -33,6 +33,8 @@ __all__ = [
     "WriteError",
     "__version__",
     "acknowledge",
+    "decode_interchange",
+    "encode_interchange",
     "fault_cases",
     "iter_messages",
     "iter_segments",
@@ -91,6 +93,8 @@ def iter_segments(
 def iter_messages(
     source: _Stream, *, limits: Limits | None = None, decode: bool = False
 ) -> MessageIterator: ...
+def encode_interchange(text: str) -> bytes: ...
+def decode_interchange(data: bytes | bytearray) -> str: ...
 
 @final
 class SegmentIterator:

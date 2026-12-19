@@ -2261,7 +2261,7 @@ mod tests {
             (
                 E::CharacterRepertoireMismatch {
                     declared: "UNOA".into(),
-                    writer: "UNOC",
+                    writer: "UNOC".to_owned(),
                 },
                 K::Charset,
             ),

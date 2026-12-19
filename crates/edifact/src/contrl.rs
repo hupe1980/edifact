@@ -2207,9 +2207,9 @@ impl Contrl {
             time,
             control_reference,
         )?;
-        // The bytes are in the declared repertoire; the string is their text.
-        let charset = crate::Charset::from_syntax_identifier(syntax_identifier)?;
-        Ok(charset.decode(&bytes)?.into_owned())
+        // The bytes are in the encoding their own UNB declares.
+        let text = crate::decode_interchange(&bytes)?.into_owned();
+        String::from_utf8(text).map_err(|_| EdifactError::InvalidUtf8)
     }
 }
 

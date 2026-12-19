@@ -164,7 +164,7 @@ repertoires whose high bytes are not valid UTF-8; `decode_interchange` reads the
 repertoire from `UNB` S001 and converts, copying nothing when the payload is
 already ASCII or `UNOY`. See [Character Sets](@/docs/character-sets.md).
 
-Also raised by every decoding entry point (`Charset::decode`,
+Also raised by every decoding entry point (`Encoding::decode`,
 `decoding_reader`, `decode_reader`, `from_bytes_decoded`,
 `from_reader_decoded`) for a byte in a slot the repertoire leaves undefined;
 `offset` is the byte's offset in the raw input.
@@ -754,10 +754,12 @@ whose `repetition_sep` is set, or flatten the repetitions.
 character 'ü' at offset 1 is not in the UNOA character repertoire
 ```
 
-**When**: A writer bound with [`Writer::with_charset`](@/docs/writing.md#character-repertoires)
-was handed a value containing a character the declared repertoire cannot carry —
-or `Charset::encode` was called with one. Such a character has no byte in the
-table the receiver decodes with.
+**When**: A writer bound with [`Writer::with_encoding`](@/docs/writing.md#character-repertoires),
+or an `InterchangeBuilder` or `MessageBuilder`, was handed a value with a
+character outside the declared repertoire, in either byte form (DE 0133) — or
+`Encoding::encode` / `encode_interchange` was given a character the bytes
+cannot carry (`€` in ISO 8859-1). `offset` is the character's byte offset in
+the value or text.
 
 **Fix**: Transliterate the value (`ü` → `ue`), or declare a wider repertoire —
 `UNOC` for Latin-1, `UNOY` for full UTF-8.
@@ -806,15 +808,19 @@ placeholder.
 ### E041 — `CharacterRepertoireMismatch`
 
 ```text
-UNB declares repertoire UNOA, but the writer encodes UNOC
+UNB declares UNOC in UTF-8, but the writer encodes UNOC
 ```
 
-**When**: `Writer::begin_interchange` was called with a header whose repertoire
-differs from the one the writer was bound to with `Writer::with_charset`.
+**When**: `Writer::begin_interchange` was called with a header whose encoding
+(repertoire DE 0001 or byte form DE 0133) differs from the one the writer was
+bound to with `Writer::with_encoding`.
+
+**Fields**: `declared: String`, `writer: String`, each as `Encoding` displays
+it (`UNOC`, `UNOC in UTF-8`).
 
 **Why**: The receiver would decode the body with the wrong table.
 
-**Fix**: Declare the writer's own repertoire in the header, or leave the writer
+**Fix**: Declare the writer's own encoding in the header, or leave the writer
 unbound: `begin_interchange` binds it to the header's.
 
 ---

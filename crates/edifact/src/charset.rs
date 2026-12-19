@@ -13,8 +13,9 @@
 //! `Müller` is a perfectly conformant `UNOC` interchange, and decoding it as
 //! UTF-8 fails outright. The same holds for every `UNOD`…`UNOL` interchange.
 //!
-//! [`Charset`] converts those payloads to UTF-8 so the rest of the crate — which
-//! is UTF-8 throughout — can parse them:
+//! [`Encoding`] — the repertoire in the form `UNB` S001 DE 0133 selects —
+//! converts those payloads to UTF-8 so the rest of the crate, which is UTF-8
+//! throughout, can parse them, and converts text back for the wire:
 //!
 //! ```
 //! use edifact::{Charset, decode_interchange, from_bytes};
@@ -31,18 +32,31 @@
 //! let utf8 = decode_interchange(&raw)?;
 //! let segments: Vec<_> = from_bytes(&utf8).collect::<Result<Vec<_>, _>>()?;
 //! assert_eq!(segments[1].element_str(1), Some("Müller"));
+//!
+//! // And back: the bytes the UNB declares.
+//! let text = std::str::from_utf8(&utf8).expect("decoded");
+//! assert_eq!(edifact::encode_interchange(text)?, raw);
 //! # Ok::<(), edifact::EdifactError>(())
 //! ```
 //!
+//! # Repertoire and encoding
+//!
+//! [`Charset`] is the repertoire (DE 0001): which characters may appear
+//! ([`permits`][Charset::permits]). [`Encoding`] adds the byte form (DE 0133):
+//! how they are written. `UNOC:4::7` is the `UNOC` repertoire in UTF-8. Byte
+//! operations exist only on [`Encoding`], so nothing encodes by the repertoire
+//! alone.
+//!
 //! # Decoding is permissive, validation is strict
 //!
-//! [`decode`][Charset::decode] treats `UNOA` and `UNOB` as ASCII rather than
+//! [`decode`][Encoding::decode] reads `UNOA` and `UNOB` as UTF-8 rather than
 //! enforcing their restricted repertoires, because real interchanges routinely
 //! carry a character or two outside level A and refusing to *parse* them would
 //! hide every other finding behind an encoding error. The repertoire is checked
 //! separately by [`permits`][Charset::permits], which the envelope validator
 //! surfaces as [`EdifactError::CharacterNotInRepertoire`] — a validation issue
-//! you can see alongside the rest of the report, or suppress.
+//! you can see alongside the rest of the report, or suppress. The writer, which
+//! produces outbound data, refuses such a value outright.
 
 use crate::error::EdifactError;
 use std::borrow::Cow;
@@ -178,15 +192,6 @@ impl Charset {
         }
     }
 
-    /// `true` when the payload is already UTF-8 and needs no transcoding.
-    ///
-    /// True for `UNOW` and `UNOY`, and for `UNOA`/`UNOB` whose repertoires are
-    /// ASCII subsets — a conformant payload in either is valid UTF-8 unchanged.
-    #[must_use]
-    pub const fn is_utf8(self) -> bool {
-        matches!(self, Self::UnoW | Self::UnoY | Self::UnoA | Self::UnoB)
-    }
-
     /// Whether the repertoire is all of ISO/IEC 10646 (`UNOW`, `UNOY`).
     pub(crate) const fn is_universal(self) -> bool {
         matches!(self, Self::UnoW | Self::UnoY)
@@ -308,31 +313,151 @@ impl Charset {
         }
         text.char_indices().find(|&(_, ch)| !self.permits(ch))
     }
+}
 
-    /// Decode `bytes` from this repertoire into UTF-8 text.
+impl std::fmt::Display for Charset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.syntax_identifier())
+    }
+}
+
+/// How an interchange's characters become bytes: a repertoire (`UNB` S001
+/// DE 0001) in the form DE 0133 selects.
+///
+/// ISO 9735-1:2002 §6 separates the two: `UNOC` names the characters
+/// (ISO 8859-1), and DE 0133 says whether they travel in the repertoire's
+/// single-byte code or in UTF-8 (`7`). `UNB+UNOC:4::7` is Latin-1 characters
+/// written as UTF-8. Every byte operation of the crate goes through this value,
+/// so no path can encode by the repertoire alone.
+///
+/// | DE 0133 | `UNOA`–`UNOL` | `UNOW`, `UNOY` |
+/// |---|---|---|
+/// | absent | single-byte | UTF-8 |
+/// | `1`, `2` | single-byte | refused |
+/// | `7` | UTF-8 | UTF-8 |
+/// | other | refused | refused |
+///
+/// Get one from raw bytes ([`sniff_encoding`]), from a header
+/// ([`InterchangeHeader::encoding`][crate::InterchangeHeader::encoding]), from
+/// a repertoire and a DE 0133 value ([`Encoding::new`]), or from a bare
+/// [`Charset`] (DE 0133 absent).
+///
+/// # Encoding checks bytes, not the repertoire
+///
+/// [`encode`][Self::encode] refuses only a character the byte form cannot
+/// carry, and [`decode`][Self::decode] is lenient in the same way, so the two
+/// are exact inverses. Whether a character belongs to the repertoire (a
+/// lower-case letter in `UNOA`) is [`Charset::permits`]: the writer refuses such
+/// a value, and validation reports it.
+///
+/// ```
+/// use edifact::{Charset, Encoding};
+///
+/// let latin1 = Encoding::from(Charset::UnoC);
+/// assert_eq!(&*latin1.encode("Prüfung")?, b"Pr\xFCfung");
+///
+/// let utf8 = Encoding::new(Charset::UnoC, Some("7"))?;
+/// assert_eq!(&*utf8.encode("Prüfung")?, "Prüfung".as_bytes());
+/// assert_eq!(utf8.to_string(), "UNOC in UTF-8");
+/// # Ok::<(), edifact::EdifactError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "EncodingFields"))]
+pub struct Encoding {
+    charset: Charset,
+    utf8: bool,
+}
+
+/// The serialized form of [`Encoding`], checked on the way in.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+struct EncodingFields {
+    charset: Charset,
+    utf8: bool,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<EncodingFields> for Encoding {
+    type Error = &'static str;
+
+    fn try_from(fields: EncodingFields) -> Result<Self, Self::Error> {
+        if fields.charset.is_universal() && !fields.utf8 {
+            return Err("UNOW and UNOY are always UTF-8");
+        }
+        Ok(Self {
+            charset: fields.charset,
+            utf8: fields.utf8,
+        })
+    }
+}
+
+impl From<Charset> for Encoding {
+    /// The encoding of `charset` with DE 0133 absent: its single-byte code, or
+    /// UTF-8 for `UNOW` and `UNOY`.
+    fn from(charset: Charset) -> Self {
+        Self {
+            charset,
+            utf8: charset.is_universal(),
+        }
+    }
+}
+
+impl Encoding {
+    /// The encoding `UNB` S001 declares with repertoire `charset` and DE 0133
+    /// `character_encoding` (`None` when absent), by the table above.
     ///
-    /// Returns [`Cow::Borrowed`] — and copies nothing — when `bytes` is pure
-    /// ASCII, whatever the declared repertoire.
+    /// # Errors
     ///
-    /// Every byte is transcoded, a leading byte order mark included;
+    /// [`EdifactError::UnsupportedCharacterEncoding`] for a DE 0133 value the
+    /// crate does not decode: UCS-2, UTF-16 and the code pages, and `1` or `2`
+    /// with `UNOW`/`UNOY`.
+    pub fn new(charset: Charset, character_encoding: Option<&str>) -> Result<Self, EdifactError> {
+        match character_encoding.unwrap_or("") {
+            "" => Ok(Self::from(charset)),
+            "1" | "2" if !charset.is_universal() => Ok(Self::from(charset)),
+            "7" => Ok(Self {
+                charset,
+                utf8: true,
+            }),
+            other => Err(EdifactError::UnsupportedCharacterEncoding {
+                syntax_identifier: charset.syntax_identifier().to_owned(),
+                encoding: other.to_owned(),
+            }),
+        }
+    }
+
+    /// The repertoire, `UNB` S001 DE 0001.
+    #[must_use]
+    pub const fn charset(self) -> Charset {
+        self.charset
+    }
+
+    /// `true` when the bytes are UTF-8: `UNOW`, `UNOY`, or DE 0133 `7`.
+    #[must_use]
+    pub const fn is_utf8(self) -> bool {
+        self.utf8
+    }
+
+    /// Whether decoding passes UTF-8 through unchanged: the UTF-8 form, and the
+    /// ASCII subsets `UNOA`/`UNOB`, whose single-byte code has no high half to
+    /// map (decoding is lenient; see the module documentation).
+    const fn passes_utf8(self) -> bool {
+        self.utf8 || matches!(self.charset, Charset::UnoA | Charset::UnoB)
+    }
+
+    /// Decode `bytes` into text.
+    ///
+    /// Returns [`Cow::Borrowed`], copying nothing, for ASCII input and for the
+    /// UTF-8 form. Every byte is decoded, a leading byte order mark included;
     /// [`decode_interchange`] keeps the interchange prologue verbatim.
     ///
     /// # Errors
     ///
-    /// [`EdifactError::InvalidText`] when a byte falls in a slot the repertoire
-    /// leaves undefined, or when a `UNOY` payload is not valid UTF-8. The
-    /// reported offset is the byte position within `bytes`.
+    /// [`EdifactError::InvalidText`] at the offset of a byte the single-byte
+    /// code leaves undefined, or of the first invalid UTF-8 sequence.
     pub fn decode(self, bytes: &[u8]) -> Result<Cow<'_, str>, EdifactError> {
-        if bytes.is_ascii() {
-            // SAFETY-FREE: an all-ASCII slice is valid UTF-8 by construction, and
-            // every supported repertoire agrees with ASCII on 0x00..=0x7F.
-            return std::str::from_utf8(bytes).map(Cow::Borrowed).map_err(|e| {
-                EdifactError::InvalidText {
-                    offset: e.valid_up_to(),
-                }
-            });
-        }
-        if self.is_utf8() {
+        if bytes.is_ascii() || self.passes_utf8() {
             return std::str::from_utf8(bytes).map(Cow::Borrowed).map_err(|e| {
                 EdifactError::InvalidText {
                     offset: e.valid_up_to(),
@@ -347,6 +472,7 @@ impl Charset {
                 out.push(byte as char);
             } else {
                 let ch = self
+                    .charset
                     .decode_byte(byte)
                     .ok_or(EdifactError::InvalidText { offset })?;
                 out.push(ch);
@@ -355,66 +481,48 @@ impl Charset {
         Ok(Cow::Owned(out))
     }
 
-    /// Encode UTF-8 `text` into this repertoire's bytes.
+    /// Encode `text` into bytes, the inverse of [`decode`][Self::decode].
     ///
-    /// Returns [`Cow::Borrowed`] when `text` is pure ASCII.
+    /// Returns [`Cow::Borrowed`], copying nothing, for ASCII text and for the
+    /// UTF-8 form.
     ///
     /// # Errors
     ///
     /// [`EdifactError::CharacterNotInRepertoire`] for the first character the
-    /// repertoire cannot carry.
+    /// single-byte code cannot carry, with its byte offset in `text`.
     pub fn encode(self, text: &str) -> Result<Cow<'_, [u8]>, EdifactError> {
-        if text.is_ascii() || self.is_universal() {
+        if self.utf8 || text.is_ascii() {
             return Ok(Cow::Borrowed(text.as_bytes()));
         }
         let mut out = Vec::with_capacity(text.len());
         for (offset, ch) in text.char_indices() {
-            let byte = self
-                .encode_char(ch)
-                .ok_or(EdifactError::CharacterNotInRepertoire {
-                    charset: self.syntax_identifier(),
-                    character: ch,
-                    offset,
-                })?;
+            let byte =
+                self.charset
+                    .encode_char(ch)
+                    .ok_or(EdifactError::CharacterNotInRepertoire {
+                        charset: self.charset.syntax_identifier(),
+                        character: ch,
+                        offset,
+                    })?;
             out.push(byte);
         }
         Ok(Cow::Owned(out))
     }
 
-    /// Transcode a whole interchange to UTF-8 bytes.
-    ///
-    /// Returns [`Cow::Borrowed`] when nothing needs changing, so the zero-copy
-    /// path through [`from_bytes`][crate::from_bytes] is preserved for ASCII and
-    /// `UNOY` payloads.
-    ///
-    /// Every byte is transcoded, a leading byte order mark included;
-    /// [`decode_interchange`] keeps the interchange prologue verbatim.
-    ///
-    /// # Spans
-    ///
-    /// Byte offsets in the decoded buffer do **not** line up with the original
-    /// when transcoding actually happened — one `0xFC` becomes two bytes. Every
-    /// [`Span`][crate::Span] produced downstream indexes the **decoded** buffer,
-    /// which is the one you hold and the one diagnostics render against.
-    ///
-    /// # Errors
-    ///
-    /// As [`decode`][Self::decode].
-    pub fn transcode_to_utf8(self, bytes: &[u8]) -> Result<Cow<'_, [u8]>, EdifactError> {
+    /// [`decode`][Self::decode] as bytes: borrowed when nothing changes.
+    fn transcode_to_utf8(self, bytes: &[u8]) -> Result<Cow<'_, [u8]>, EdifactError> {
         match self.decode(bytes)? {
             Cow::Borrowed(_) => Ok(Cow::Borrowed(bytes)),
             Cow::Owned(text) => Ok(Cow::Owned(text.into_bytes())),
         }
     }
 
-    /// Wrap a reader so it yields UTF-8, transcoding from this repertoire.
+    /// Wrap a reader so it yields UTF-8, decoding this encoding on the fly.
     ///
-    /// This is the streaming counterpart of
-    /// [`transcode_to_utf8`][Self::transcode_to_utf8]: memory stays one buffer
-    /// (see below) instead of the whole `UNOC`…`UNOL` interchange.
-    ///
-    /// Every byte is transcoded, a leading byte order mark included;
-    /// [`decode_reader`] keeps the interchange prologue verbatim.
+    /// The streaming counterpart of [`decode`][Self::decode]: memory stays one
+    /// buffer instead of the whole interchange. Every byte is decoded, a
+    /// leading byte order mark included; [`decode_reader`] reads the encoding
+    /// from the stream's own `UNB` and keeps the prologue verbatim.
     ///
     /// # Resource bounds
     ///
@@ -424,13 +532,13 @@ impl Charset {
     /// # Example
     ///
     /// ```
-    /// use edifact::{Charset, from_reader};
+    /// use edifact::{Charset, Encoding, from_reader};
     ///
     /// let mut raw = b"UNB+UNOC:3+S+R+200101:0900+1'NAD+BY+M".to_vec();
     /// raw.push(0xFC);
     /// raw.extend_from_slice(b"ller'UNZ+0+1'");
     ///
-    /// let reader = Charset::UnoC.decoding_reader(std::io::Cursor::new(raw));
+    /// let reader = Encoding::from(Charset::UnoC).decoding_reader(std::io::Cursor::new(raw));
     /// let segments = from_reader(reader).collect::<Result<Vec<_>, _>>()?;
     /// assert_eq!(segments[1].element_str(1), Some("Müller"));
     /// # Ok::<(), edifact::EdifactError>(())
@@ -438,13 +546,13 @@ impl Charset {
     ///
     /// # Errors
     ///
-    /// The reader fails on a byte the repertoire leaves undefined, with
+    /// The reader fails on a byte the single-byte code leaves undefined, with
     /// [`EdifactError::InvalidText`] at its offset in the raw input (see
     /// [`DecodingReader`]).
     pub fn decoding_reader<R: Read>(self, reader: R) -> DecodingReader<R> {
         DecodingReader {
             inner: reader,
-            charset: self,
+            encoding: self,
             src: Vec::new(),
             src_pos: 0,
             consumed: 0,
@@ -457,15 +565,21 @@ impl Charset {
     }
 }
 
-impl std::fmt::Display for Charset {
+impl std::fmt::Display for Encoding {
+    /// The syntax identifier, with ` in UTF-8` when DE 0133 `7` moves a
+    /// single-byte repertoire to UTF-8: `UNOC`, `UNOC in UTF-8`, `UNOY`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.syntax_identifier())
+        f.write_str(self.charset.syntax_identifier())?;
+        if self.utf8 && !self.charset.is_universal() {
+            f.write_str(" in UTF-8")?;
+        }
+        Ok(())
     }
 }
 
 /// Adapter that transcodes a single-byte EDIFACT repertoire to UTF-8 on the fly.
 ///
-/// Built by [`Charset::decoding_reader`].
+/// Built by [`Encoding::decoding_reader`].
 ///
 /// # Resource bounds
 ///
@@ -482,7 +596,7 @@ impl std::fmt::Display for Charset {
 /// repeat the error.
 pub struct DecodingReader<R> {
     inner: R,
-    charset: Charset,
+    encoding: Encoding,
     /// Source bytes read but not yet transcoded.
     src: Vec<u8>,
     src_pos: usize,
@@ -560,13 +674,13 @@ impl<R: Read> Read for DecodingReader<R> {
             // would fail: their high half is empty by definition.  Passing the
             // byte through is both correct and what makes `decode_reader` safe to
             // wrap around an interchange that turns out not to need decoding.
-            if byte < 0x80 || self.charset.is_utf8() {
+            if byte < 0x80 || self.encoding.passes_utf8() {
                 out[written] = byte;
                 written += 1;
                 continue;
             }
 
-            let Some(ch) = self.charset.decode_byte(byte) else {
+            let Some(ch) = self.encoding.charset.decode_byte(byte) else {
                 // Stay on the byte, so every later read refuses it too.
                 self.src_pos -= 1;
                 self.consumed -= 1;
@@ -626,15 +740,21 @@ impl<R: Read> Read for DecodingReader<R> {
 /// # Example
 ///
 /// ```
-/// use edifact::{Charset, sniff_charset};
+/// use edifact::{Charset, sniff_encoding};
 ///
 /// let raw = b"\xEF\xBB\xBF\r\nUNB+UNOC:3+S+R+260101:0900+IC1'UNZ+0+IC1'";
-/// assert_eq!(sniff_charset(raw)?, Some(Charset::UnoC));
+/// let encoding = sniff_encoding(raw)?.expect("a UNB");
+/// assert_eq!(encoding.charset(), Charset::UnoC);
+/// assert!(!encoding.is_utf8());
+///
+/// // DE 0133 `7`: the same repertoire, written as UTF-8.
+/// let raw = "UNB+UNOC:4::7+S+R+20260101:0900+1'UNZ+0+1'";
+/// assert!(sniff_encoding(raw.as_bytes())?.expect("a UNB").is_utf8());
 /// # Ok::<(), edifact::EdifactError>(())
 /// ```
-pub fn sniff_charset(input: &[u8]) -> Result<Option<Charset>, EdifactError> {
+pub fn sniff_encoding(input: &[u8]) -> Result<Option<Encoding>, EdifactError> {
     match sniff(input, true)? {
-        Sniff::Found { charset, .. } => Ok(Some(charset)),
+        Sniff::Found { encoding, .. } => Ok(Some(encoding)),
         Sniff::NoUnb | Sniff::Undecided => Ok(None),
     }
 }
@@ -648,13 +768,9 @@ const SNIFF_PROBE_BYTES: usize = 4096;
 
 /// What a sniff over the head of an interchange found.
 enum Sniff {
-    /// `UNB` names `charset`, whose payload `decoder` decodes (DE 0133); the
-    /// first `prologue` bytes are prologue.
-    Found {
-        charset: Charset,
-        decoder: Charset,
-        prologue: usize,
-    },
+    /// `UNB` declares `encoding` (DE 0001 and DE 0133); the first `prologue`
+    /// bytes are prologue.
+    Found { encoding: Encoding, prologue: usize },
     /// No `UNB`: the input is a fragment, a bare message or only prologue.
     NoUnb,
     /// The head seen so far is prologue (or `UNA` and whitespace) past the
@@ -663,7 +779,7 @@ enum Sniff {
     Undecided,
 }
 
-/// [`sniff_charset`] over `input`, which is the whole interchange when
+/// [`sniff_encoding`] over `input`, which is the whole interchange when
 /// `complete`, or else the head of a stream at least `2 * SNIFF_PROBE_BYTES`
 /// long.
 fn sniff(input: &[u8], complete: bool) -> Result<Sniff, EdifactError> {
@@ -731,35 +847,10 @@ fn sniff(input: &[u8], complete: bool) -> Result<Sniff, EdifactError> {
         return Ok(Sniff::NoUnb);
     }
     let charset = Charset::from_syntax_identifier(identifier)?;
-    let encoding = components.nth(2).unwrap_or("");
     Ok(Sniff::Found {
-        charset,
-        decoder: charset.decoder_for(encoding)?,
+        encoding: Encoding::new(charset, components.nth(2))?,
         prologue,
     })
-}
-
-impl Charset {
-    /// The repertoire that decodes this one's payload under DE 0133
-    /// `encoding` (empty when absent).
-    ///
-    /// | DE 0133 | `UNOA`–`UNOL` | `UNOW`, `UNOY` |
-    /// |---|---|---|
-    /// | absent | single-byte default | UTF-8 |
-    /// | `1`, `2` | single-byte default | refused |
-    /// | `7` | UTF-8 | UTF-8 |
-    /// | other | refused | refused |
-    pub(crate) fn decoder_for(self, encoding: &str) -> Result<Self, EdifactError> {
-        match encoding {
-            "" => Ok(self),
-            "1" | "2" if !self.is_universal() => Ok(self),
-            "7" => Ok(Self::UnoW),
-            _ => Err(EdifactError::UnsupportedCharacterEncoding {
-                syntax_identifier: self.syntax_identifier().to_owned(),
-                encoding: encoding.to_owned(),
-            }),
-        }
-    }
 }
 
 /// The refusal for a syntax identifier outside the sniff window.
@@ -776,9 +867,9 @@ fn sniff_window_exceeded(offset: usize) -> EdifactError {
 ///
 /// The streaming counterpart of [`decode_interchange`], and the one to reach for
 /// when the repertoire is not known in advance:
-/// [`Charset::decoding_reader`] requires naming it, because a `Read` cannot be
+/// [`Encoding::decoding_reader`] requires naming it, because a `Read` cannot be
 /// rewound after peeking. This buffers the head of the stream, reads `UNB` S001
-/// out of it as [`sniff_charset`] does, and chains it back in front of the rest —
+/// out of it as [`sniff_encoding`] does, and chains it back in front of the rest —
 /// so nothing is lost, and the memory held does not grow with the interchange.
 ///
 /// The prologue (byte order mark and whitespace) passes through untranscoded.
@@ -811,7 +902,7 @@ fn sniff_window_exceeded(offset: usize) -> EdifactError {
 ///
 /// # Errors
 ///
-/// As [`sniff_charset`], plus any I/O error raised while reading the head. The
+/// As [`sniff_encoding`], plus any I/O error raised while reading the head. The
 /// returned reader fails on a byte the repertoire leaves undefined with
 /// [`EdifactError::InvalidText`] at its offset in the raw input. When
 /// the head is prologue that runs past the sniff window, the sniff-window
@@ -836,12 +927,11 @@ pub fn decode_reader<R: Read>(
 
     let sniffed = sniff(&head, complete)?;
     let seen = head.len();
-    let mut decoding = Charset::UnoY.decoding_reader(std::io::Cursor::new(head).chain(reader));
+    let mut decoding =
+        Encoding::from(Charset::UnoY).decoding_reader(std::io::Cursor::new(head).chain(reader));
     match sniffed {
-        Sniff::Found {
-            decoder, prologue, ..
-        } => {
-            decoding.charset = decoder;
+        Sniff::Found { encoding, prologue } => {
+            decoding.encoding = encoding;
             decoding.verbatim = prologue;
         }
         // Nothing declares a repertoire; pass the bytes through.
@@ -871,15 +961,79 @@ pub fn decode_reader<R: Read>(
 ///
 /// # Errors
 ///
-/// As [`sniff_charset`] and [`Charset::decode`]; offsets index `input`.
+/// As [`sniff_encoding`] and [`Encoding::decode`]; offsets index `input`.
 pub fn decode_interchange(input: &[u8]) -> Result<Cow<'_, [u8]>, EdifactError> {
-    let Sniff::Found {
-        decoder, prologue, ..
-    } = sniff(input, true)?
-    else {
+    let Sniff::Found { encoding, prologue } = sniff(input, true)? else {
         return Ok(Cow::Borrowed(input));
     };
-    transcode_after_prologue(input, decoder, prologue)
+    transcode_after_prologue(input, encoding, prologue)
+}
+
+/// Encode interchange text into the bytes its own `UNB` declares: the inverse
+/// of [`decode_interchange`].
+///
+/// For text you hold as a `str` (an editor buffer, a template, a fixture) and
+/// must send, store or hand to a byte-level entry point. The encoding is read
+/// as [`sniff_encoding`] reads it, so `UNOC:3` text becomes ISO 8859-1 and
+/// `UNOC:4::7` text stays UTF-8. Decoding the result returns the text.
+///
+/// The prologue (byte order mark and whitespace) is kept as it is, and text
+/// with no `UNB` comes back unchanged, as [`decode_interchange`] treats them.
+/// ASCII text and the UTF-8 forms copy nothing.
+///
+/// The repertoire itself is not checked: a lower-case letter in `UNOA` text
+/// encodes, and charset validation reports it. Only a character the bytes
+/// cannot carry is refused.
+///
+/// # Example
+///
+/// ```
+/// use edifact::{decode_interchange, encode_interchange};
+///
+/// let text = "UNB+UNOC:3+S+R+20260101:0900+1'FTX+AAA+++Prüfung'UNZ+0+1'";
+/// let bytes = encode_interchange(text)?;
+/// assert!(bytes.contains(&0xFC)); // `ü` in ISO 8859-1
+/// assert_eq!(&*decode_interchange(&bytes)?, text.as_bytes());
+///
+/// // DE 0133 `7`: UTF-8, borrowed.
+/// let text = "UNB+UNOC:4::7+S+R+20260101:0900+1'FTX+AAA+++Prüfung'UNZ+0+1'";
+/// assert_eq!(&*encode_interchange(text)?, text.as_bytes());
+/// # Ok::<(), edifact::EdifactError>(())
+/// ```
+///
+/// # Errors
+///
+/// As [`sniff_encoding`], plus [`EdifactError::CharacterNotInRepertoire`] for
+/// the first character the bytes cannot carry, with its byte offset in `text`.
+pub fn encode_interchange(text: &str) -> Result<Cow<'_, [u8]>, EdifactError> {
+    let Sniff::Found { encoding, prologue } = sniff(text.as_bytes(), true)? else {
+        return Ok(Cow::Borrowed(text.as_bytes()));
+    };
+    let (head, rest) = text.split_at(prologue);
+    match encoding
+        .encode(rest)
+        .map_err(|e| offset_in_text(e, prologue))?
+    {
+        Cow::Borrowed(_) => Ok(Cow::Borrowed(text.as_bytes())),
+        Cow::Owned(bytes) => Ok(Cow::Owned([head.as_bytes(), &bytes].concat())),
+    }
+}
+
+/// Move the offset of a [`EdifactError::CharacterNotInRepertoire`] from a
+/// slice of a text to the whole text, `base` bytes in.
+pub(crate) fn offset_in_text(error: EdifactError, base: usize) -> EdifactError {
+    match error {
+        EdifactError::CharacterNotInRepertoire {
+            charset,
+            character,
+            offset,
+        } => EdifactError::CharacterNotInRepertoire {
+            charset,
+            character,
+            offset: offset + base,
+        },
+        other => other,
+    }
 }
 
 /// [`decode_interchange`] as the decoding parse entry points apply it.
@@ -889,9 +1043,9 @@ pub fn decode_interchange(input: &[u8]) -> Result<Cow<'_, [u8]>, EdifactError> {
 /// paths report the same first error.
 pub(crate) fn decode_for_parse(input: &[u8]) -> Result<Cow<'_, [u8]>, EdifactError> {
     match sniff(input, true)? {
-        Sniff::Found {
-            decoder, prologue, ..
-        } if !decoder.is_utf8() => transcode_after_prologue(input, decoder, prologue),
+        Sniff::Found { encoding, prologue } if !encoding.passes_utf8() => {
+            transcode_after_prologue(input, encoding, prologue)
+        }
         _ => Ok(Cow::Borrowed(input)),
     }
 }
@@ -899,11 +1053,11 @@ pub(crate) fn decode_for_parse(input: &[u8]) -> Result<Cow<'_, [u8]>, EdifactErr
 /// Transcode `input` after its first `prologue` bytes, which are kept verbatim.
 fn transcode_after_prologue(
     input: &[u8],
-    charset: Charset,
+    encoding: Encoding,
     prologue: usize,
 ) -> Result<Cow<'_, [u8]>, EdifactError> {
     let (head, rest) = input.split_at(prologue);
-    match charset
+    match encoding
         .transcode_to_utf8(rest)
         .map_err(|e| e.rebased(prologue))?
     {

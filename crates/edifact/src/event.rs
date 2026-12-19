@@ -160,7 +160,7 @@ enum EmitterState {
 /// Each event is written to the underlying writer immediately, escaping in
 /// place, so the emitter allocates nothing per event (asserted by the
 /// `allocation_budget` test `writer_emitter_allocates_nothing_per_event`). Two
-/// exceptions: a bound repertoire ([`with_charset`][Self::with_charset])
+/// exceptions: a bound encoding ([`with_encoding`][Self::with_encoding])
 /// transcodes non-ASCII text into a temporary buffer, and the underlying
 /// `Write` may allocate on its own (a `Vec<u8>` grows).
 ///
@@ -209,10 +209,10 @@ impl<W: Write> WriterEmitter<W> {
         })
     }
 
-    /// Bind this emitter's writer to a character repertoire.
+    /// Bind this emitter's writer to an encoding.
     ///
     /// The typed-serialization counterpart of
-    /// [`Writer::with_charset`][crate::Writer::with_charset]. Without it a
+    /// [`Writer::with_encoding`][crate::Writer::with_encoding]. Without it a
     /// `#[derive(EdifactSerialize)]` struct goes out as UTF-8, which a
     /// `UNOC`…`UNOL` partner reads as mojibake (`ü` becomes two characters)
     /// rather than as an error.
@@ -222,7 +222,7 @@ impl<W: Write> WriterEmitter<W> {
     /// ```
     /// use edifact::{Charset, EdifactEvent, EventEmitter, WriterEmitter};
     ///
-    /// let mut emitter = WriterEmitter::new(Vec::new()).with_charset(Charset::UnoC);
+    /// let mut emitter = WriterEmitter::new(Vec::new()).with_encoding(Charset::UnoC);
     /// emitter.emit(EdifactEvent::start("NAD"))?;
     /// emitter.emit(EdifactEvent::element("Müller"))?;
     /// emitter.emit(EdifactEvent::EndSegment)?;
@@ -230,8 +230,8 @@ impl<W: Write> WriterEmitter<W> {
     /// # Ok::<(), edifact::EdifactError>(())
     /// ```
     #[must_use]
-    pub fn with_charset(mut self, charset: crate::Charset) -> Self {
-        self.writer = self.writer.with_charset(charset);
+    pub fn with_encoding(mut self, encoding: impl Into<crate::Encoding>) -> Self {
+        self.writer = self.writer.with_encoding(encoding);
         self
     }
 
@@ -607,7 +607,7 @@ mod tests {
 
     #[test]
     fn charset_failure_mid_event_poisons() {
-        let mut e = WriterEmitter::new(Vec::new()).with_charset(crate::Charset::UnoC);
+        let mut e = WriterEmitter::new(Vec::new()).with_encoding(crate::Charset::UnoC);
         e.emit(EdifactEvent::start("NAD")).unwrap();
         let err = e.emit(EdifactEvent::element("M€ller")).unwrap_err();
         assert!(

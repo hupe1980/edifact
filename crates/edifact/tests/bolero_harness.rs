@@ -2662,3 +2662,48 @@ fn fuzz_stored_contrl_inputs() {
         },
     );
 }
+
+#[test]
+fn fuzz_parity_encode_roundtrip() {
+    // `encode_interchange` is the inverse of `decode_interchange` for every
+    // repertoire and byte form: whenever encoding succeeds, decoding returns the
+    // text; when it fails, it names a character the byte form really cannot
+    // carry, at its offset; the UTF-8 forms never fail and never copy.
+    use edifact::{Charset, EdifactError, Encoding, decode_interchange, encode_interchange};
+    use std::borrow::Cow;
+    const IDS: [&str; 14] = [
+        "UNOA", "UNOB", "UNOC", "UNOD", "UNOE", "UNOF", "UNOG", "UNOH", "UNOI", "UNOJ", "UNOK",
+        "UNOL", "UNOW", "UNOY",
+    ];
+    check!()
+        .with_type::<(u8, bool, bool, String)>()
+        .for_each(|(pick, utf8, bom, value)| {
+            let id = IDS[usize::from(*pick) % IDS.len()];
+            let de0133 = if *utf8 { "::7" } else { "" };
+            let prologue = if *bom { "\u{FEFF}\r\n" } else { "" };
+            let text = format!("{prologue}UNB+{id}:4{de0133}+S+R+20260101:0900+1'{value}");
+            let charset = Charset::from_syntax_identifier(id).unwrap();
+            let encoding = Encoding::new(charset, utf8.then_some("7")).unwrap();
+            match encode_interchange(&text) {
+                Ok(bytes) => {
+                    if encoding.is_utf8() {
+                        assert!(matches!(bytes, Cow::Borrowed(_)), "{encoding} copies");
+                    }
+                    let decoded = decode_interchange(&bytes).expect("decodes what it encoded");
+                    assert_eq!(&*decoded, text.as_bytes(), "{encoding}");
+                }
+                Err(EdifactError::CharacterNotInRepertoire {
+                    character, offset, ..
+                }) => {
+                    assert!(!encoding.is_utf8(), "{encoding} refused {character:?}");
+                    assert_eq!(text[offset..].chars().next(), Some(character));
+                    assert!(encoding.encode(&character.to_string()).is_err());
+                    // The first refusal: everything between the prologue (kept as
+                    // it is) and the offset encodes.
+                    assert!(offset >= prologue.len());
+                    assert!(encoding.encode(&text[prologue.len()..offset]).is_ok());
+                }
+                Err(other) => panic!("{encoding}: {other}"),
+            }
+        });
+}

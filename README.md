@@ -179,7 +179,7 @@ Where hand-rolled EDIFACT code usually goes wrong, `edifact` takes a position
 | **Identifiers, not indices** | Address a field by its data element identifier. The derive resolves it at compile time, so a stale identifier fails the build. `SegmentLayout::audit` checks a hand-written layout against a corpus. |
 | **Repetitions survive the round trip** | The repetition separator splits an element into occurrences (§8.7), from `UNA` or the `UNB` syntax version; `#[edifact(repeat)]` maps them onto a `Vec<T>`. |
 | **Dates by format code** | Feature `dtm`: decode, compare and build `DTM` values for 17 UNCL 2379 codes; `dtm-time` converts to `time`. |
-| **Character sets decoded, not assumed** | `decode_interchange` reads the repertoire and DE 0133 encoding from `UNB` S001 and transcodes `UNOA`–`UNOL`/`UNOW`/`UNOY`, borrowing when the payload is UTF-8 already. An encoding it cannot decode is refused, never guessed. |
+| **Character sets decoded, not assumed** | `decode_interchange` reads the repertoire and DE 0133 encoding from `UNB` S001 and transcodes `UNOA`–`UNOL`/`UNOW`/`UNOY`, borrowing when the payload is UTF-8 already; `encode_interchange` is its inverse. The writer encodes by the same `Encoding` and refuses a character outside the repertoire. An encoding it cannot decode is refused, never guessed. |
 | **No `unsafe`** | `#![forbid(unsafe_code)]` in both crates; property and fuzz tests over parse, write and validate. A [threat model](crates/edifact/THREAT_MODEL.md) lists each threat with its test evidence. |
 
 ### Addressing a field by identifier

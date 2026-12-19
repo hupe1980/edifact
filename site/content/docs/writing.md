@@ -426,27 +426,29 @@ The same `E037` refusal applies.
 
 ## Character repertoires
 
-`Writer::with_charset` binds the writer to the repertoire `UNB` S001 names: a
-`UNOC` interchange goes out as ISO 8859-1. A character the repertoire cannot
-carry is `CharacterNotInRepertoire` (`E038`); a header declaring another
-repertoire is `CharacterRepertoireMismatch` (`E041`).
+`Writer::with_encoding` binds the writer to the encoding `UNB` S001 declares
+(repertoire DE 0001, byte form DE 0133): a `UNOC` interchange goes out as
+ISO 8859-1, a `UNOC:4::7` one as UTF-8. `begin_interchange` binds an unbound
+writer to its header's encoding. A character outside the repertoire is
+`CharacterNotInRepertoire` (`E038`) in either byte form; a header declaring
+another encoding is `CharacterRepertoireMismatch` (`E041`).
 
 ```rust
 use edifact::{Charset, Writer};
 
-let mut writer = Writer::new(Vec::new()).with_charset(Charset::UnoC);
+let mut writer = Writer::new(Vec::new()).with_encoding(Charset::UnoC);
 writer.write_composites("NAD", &[&["BY"], &["Müller"]])?;
 // `ü` goes out as the single ISO 8859-1 byte 0xFC.
 assert_eq!(writer.finish()?, b"NAD+BY+M\xFCller'".to_vec());
 # Ok::<(), edifact::EdifactError>(())
 ```
 
-`WriterEmitter::with_charset` binds the typed path the same way:
+`WriterEmitter::with_encoding` binds the typed path the same way:
 
 ```rust
 use edifact::{Charset, EdifactEvent, EventEmitter, WriterEmitter};
 
-let mut emitter = WriterEmitter::new(Vec::new()).with_charset(Charset::UnoC);
+let mut emitter = WriterEmitter::new(Vec::new()).with_encoding(Charset::UnoC);
 emitter.emit(EdifactEvent::start("NAD"))?;
 emitter.emit(EdifactEvent::element("Müller"))?;
 emitter.emit(EdifactEvent::EndSegment)?;
@@ -456,8 +458,9 @@ assert_eq!(emitter.finish()?, b"NAD+M\xFCller'".to_vec());
 # Ok::<(), edifact::EdifactError>(())
 ```
 
-See [Character Sets](@/docs/character-sets.md) for the repertoires, the read
-side and repertoire validation.
+For interchange text held as a `str`, `encode_interchange` returns the bytes
+its `UNB` declares. See [Character Sets](@/docs/character-sets.md) for the
+repertoires, the read side and repertoire validation.
 
 ---
 

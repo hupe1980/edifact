@@ -62,8 +62,27 @@ identifier: service segments are located by ISO 9735, others by a `Directory`
 version 4, or a `UNA` that declares a repetition separator). `Segment.span` and
 `Message.span` are byte ranges in the input.
 
-`decode=True` reads the character set the `UNB` declares and parses the text
-as UTF-8. Without it, the input must already be UTF-8 or ASCII.
+`decode=True` reads the encoding the `UNB` declares (repertoire and DE 0133)
+and parses the text as UTF-8. Without it, the input must already be UTF-8 or
+ASCII. A `str` needs no decoding.
+
+`encode_interchange` turns interchange text into the bytes its `UNB` declares,
+and `decode_interchange` turns them back:
+
+```python
+import edifact
+
+text = "UNB+UNOC:3+S+R+260101:0900+1'FTX+AAA+++Prüfung'UNZ+0+1'"
+data = edifact.encode_interchange(text)
+assert b"Pr\xfcfung" in data  # ISO 8859-1
+assert edifact.decode_interchange(data) == text
+
+# DE 0133 7: the same repertoire, written as UTF-8.
+utf8 = "UNB+UNOC:4::7+S+R+20260101:0900+1'FTX+AAA+++Prüfung'UNZ+0+1'"
+assert edifact.encode_interchange(utf8) == utf8.encode()
+```
+
+A character the bytes cannot carry (`€` in `UNOC`) raises `WriteError` `E038`.
 
 ### Bytes as they arrive
 

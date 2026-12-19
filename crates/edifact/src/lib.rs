@@ -75,7 +75,7 @@
 //!
 //! - A byte order mark and any whitespace before the first service segment are
 //!   skipped — ISO 9735 authorises neither, but both arrive constantly. The
-//!   repertoire sniff ([`sniff_charset`]) skips the same prologue.
+//!   encoding sniff ([`sniff_encoding`]) skips the same prologue.
 //! - A segment that ends without its terminator is a **truncation** (`E001`,
 //!   [`EdifactError::UnexpectedEof`]):
 //!   accepting it would let a file cut off mid-transfer parse as complete.
@@ -223,7 +223,10 @@ pub(crate) mod event;
 pub mod ser;
 
 // ── flat re-exports: core ─────────────────────────────────────────────────────
-pub use charset::{Charset, DecodingReader, decode_interchange, decode_reader, sniff_charset};
+pub use charset::{
+    Charset, DecodingReader, Encoding, decode_interchange, decode_reader, encode_interchange,
+    sniff_encoding,
+};
 pub use contrl::{
     Action, ActionPolicy, Contrl, ContrlIdentifier, ContrlLocation, ContrlOptions, ContrlSubject,
     RejectionScope, ReportingLevel, SyntaxError,

@@ -113,7 +113,7 @@ fn refusals_change_nothing() {
     assert_eq!(b.segment_count(), before);
 
     // The writer raises the same codes.
-    let mut w = Writer::new(Vec::new()).with_charset(Charset::UnoC);
+    let mut w = Writer::new(Vec::new()).with_encoding(Charset::UnoC);
     assert_eq!(
         w.write_simple("bgm", &["220"]).unwrap_err().stable_code(),
         "E006"

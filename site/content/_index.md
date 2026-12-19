@@ -25,7 +25,13 @@ link_text = "Python"
 
 [[extra.faq]]
 question = "Which syntax versions and character sets are supported?"
-answer = "Syntax versions 1 to 4 and <code>X</code> (ISO 9735-11). Repertoires <code>UNOA</code> to <code>UNOL</code>, <code>UNOW</code> and <code>UNOY</code>, decoded from what <code>UNB</code> S001 declares, the DE 0133 encoding included. <code>UNOX</code>, <code>KECA</code> and UCS-2 are refused, never guessed."
+answer = "Syntax versions 1 to 4 and <code>X</code> (ISO 9735-11). Repertoires <code>UNOA</code> to <code>UNOL</code>, <code>UNOW</code> and <code>UNOY</code>, decoded and encoded as <code>UNB</code> S001 declares, the DE 0133 encoding included. <code>UNOX</code>, <code>KECA</code> and UCS-2 are refused, never guessed."
+link = "docs/character-sets.md"
+link_text = "Character Sets"
+
+[[extra.faq]]
+question = "How do I convert a UNOC (Latin-1) interchange to UTF-8 and back?"
+answer = "<code>decode_interchange</code> reads the repertoire and DE 0133 encoding from the interchange's own <code>UNB</code> and returns UTF-8; <code>encode_interchange</code> turns the text back into the bytes the header declares (ISO 8859-1 for <code>UNOC:3</code>, UTF-8 for <code>UNOC:4::7</code>). Both copy nothing when nothing changes. Python has the same two functions."
 link = "docs/character-sets.md"
 link_text = "Character Sets"
 

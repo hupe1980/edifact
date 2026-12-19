@@ -1148,8 +1148,7 @@ fn extract_interchange(
         match crate::Charset::from_syntax_identifier(syntax_identifier) {
             Err(error) => sink.push(error),
             Ok(charset) => {
-                let encoding = unb.component_str(0, 3).unwrap_or("");
-                if let Err(error) = charset.decoder_for(encoding) {
+                if let Err(error) = crate::Encoding::new(charset, unb.component_str(0, 3)) {
                     sink.push(error);
                 }
             }

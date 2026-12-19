@@ -7,7 +7,8 @@
 //! therefore unparseable by a UTF-8-only reader.
 
 use edifact::{
-    Charset, EdifactError, ValidationContext, Writer, decode_interchange, from_bytes, sniff_charset,
+    Charset, EdifactError, Encoding, ValidationContext, Writer, decode_interchange, from_bytes,
+    sniff_encoding,
 };
 
 /// `UNB+UNOC:3+…+NAD+BY+Müller` with `ü` as the raw Latin-1 byte `0xFC`.
@@ -123,7 +124,7 @@ fn every_byte_of_every_repertoire_round_trips_exactly() {
         let mut defined = 0usize;
         for byte in 0u8..=0xFF {
             let single = [byte];
-            let Ok(decoded) = charset.decode(&single) else {
+            let Ok(decoded) = Encoding::from(charset).decode(&single) else {
                 continue; // the repertoire leaves this slot undefined
             };
             defined += 1;
@@ -134,7 +135,7 @@ fn every_byte_of_every_repertoire_round_trips_exactly() {
                 "{charset}: 0x{byte:02X} decoded to >1 char"
             );
 
-            let reencoded = charset
+            let reencoded = Encoding::from(charset)
                 .encode(&decoded)
                 .unwrap_or_else(|e| panic!("{charset}: decoded 0x{byte:02X} to {ch:?}, which it then refused to encode: {e}"));
             assert_eq!(
@@ -159,12 +160,14 @@ fn every_byte_of_every_repertoire_round_trips_exactly() {
                 continue;
             }
             let text = ch.to_string();
-            let encoded = charset.encode(&text).unwrap_or_else(|e| {
+            let encoded = Encoding::from(charset).encode(&text).unwrap_or_else(|e| {
                 panic!("{charset} permits {ch:?} but refuses to encode it: {e}")
             });
-            let decoded = charset.decode(&encoded).unwrap_or_else(|e| {
-                panic!("{charset}: encoded {ch:?} to bytes it cannot decode: {e}")
-            });
+            let decoded = Encoding::from(charset)
+                .decode(&encoded)
+                .unwrap_or_else(|e| {
+                    panic!("{charset}: encoded {ch:?} to bytes it cannot decode: {e}")
+                });
             assert_eq!(
                 decoded, text,
                 "{charset}: {ch:?} did not survive encode/decode"
@@ -177,9 +180,14 @@ fn every_byte_of_every_repertoire_round_trips_exactly() {
 fn utf8_is_the_identity_transform() {
     // `UNOY` must neither transcode nor reject: it is already UTF-8.
     let text = "Grüße — Ω 漢字 🦀";
-    let encoded = Charset::UnoY.encode(text).expect("encode");
+    let encoded = Encoding::from(Charset::UnoY).encode(text).expect("encode");
     assert_eq!(encoded.as_ref(), text.as_bytes());
-    assert_eq!(Charset::UnoY.decode(&encoded).expect("decode"), text);
+    assert_eq!(
+        Encoding::from(Charset::UnoY)
+            .decode(&encoded)
+            .expect("decode"),
+        text
+    );
     assert!(text.chars().all(|c| Charset::UnoY.permits(c)));
 }
 
@@ -228,7 +236,7 @@ fn the_decoding_reader_matches_whole_slice_decoding() {
     for capacity in 1..=16 {
         let reader = std::io::BufReader::with_capacity(
             capacity,
-            Charset::UnoC.decoding_reader(std::io::Cursor::new(raw.clone())),
+            Encoding::from(Charset::UnoC).decoding_reader(std::io::Cursor::new(raw.clone())),
         );
         let mut got = Vec::new();
         std::io::Read::read_to_end(&mut { reader }, &mut got).expect("read");
@@ -239,16 +247,18 @@ fn the_decoding_reader_matches_whole_slice_decoding() {
 #[test]
 fn the_decoding_reader_feeds_the_streaming_parser() {
     let raw = unoc_interchange();
-    let segments = edifact::from_reader(Charset::UnoC.decoding_reader(std::io::Cursor::new(raw)))
-        .collect::<Result<Vec<_>, _>>()
-        .expect("parse");
+    let segments = edifact::from_reader(
+        Encoding::from(Charset::UnoC).decoding_reader(std::io::Cursor::new(raw)),
+    )
+    .collect::<Result<Vec<_>, _>>()
+    .expect("parse");
     assert_eq!(segments[1].element_str(1), Some("Müller"));
 }
 
 #[test]
 fn an_undefined_byte_in_a_repertoire_is_an_error_not_a_replacement_character() {
     // 0xA1 is an undefined slot in ISO 8859-6 (UNOI).
-    let err = Charset::UnoI
+    let err = Encoding::from(Charset::UnoI)
         .decode(b"AB\xA1CD")
         .expect_err("undefined slot");
     assert!(
@@ -261,7 +271,7 @@ fn an_undefined_byte_in_a_repertoire_is_an_error_not_a_replacement_character() {
 
 #[test]
 fn a_charset_bound_writer_emits_single_byte_values() {
-    let mut writer = Writer::new(Vec::new()).with_charset(Charset::UnoC);
+    let mut writer = Writer::new(Vec::new()).with_encoding(Charset::UnoC);
     writer
         .write_composites("NAD", &[&["BY"], &["Müller"]])
         .expect("write");
@@ -269,8 +279,8 @@ fn a_charset_bound_writer_emits_single_byte_values() {
 
     assert_eq!(wire, b"NAD+BY+M\xFCller'".to_vec());
     // And it reads back through the matching decoder.
-    let decoded = Charset::UnoC.transcode_to_utf8(&wire).expect("decode");
-    let segments: Vec<_> = from_bytes(&decoded)
+    let decoded = Encoding::from(Charset::UnoC).decode(&wire).expect("decode");
+    let segments: Vec<_> = from_bytes(decoded.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .expect("parse");
     assert_eq!(segments[0].element_str(1), Some("Müller"));
@@ -278,7 +288,7 @@ fn a_charset_bound_writer_emits_single_byte_values() {
 
 #[test]
 fn a_value_outside_the_repertoire_is_refused() {
-    let mut writer = Writer::new(Vec::new()).with_charset(Charset::UnoA);
+    let mut writer = Writer::new(Vec::new()).with_encoding(Charset::UnoA);
     let err = writer
         .write_composites("NAD", &[&["BY"], &["Müller"]])
         .expect_err("level A cannot carry ü");
@@ -298,15 +308,15 @@ fn a_value_outside_the_repertoire_is_refused() {
 fn escaping_survives_encoding() {
     // The escaped byte is a service character (ASCII) but the surrounding text
     // is not — both halves must come out right.
-    let mut writer = Writer::new(Vec::new()).with_charset(Charset::UnoC);
+    let mut writer = Writer::new(Vec::new()).with_encoding(Charset::UnoC);
     writer
         .write_composites("FTX", &[&["Müller+Söhne"]])
         .expect("write");
     let wire = writer.finish().expect("finish");
     assert_eq!(wire, b"FTX+M\xFCller?+S\xF6hne'".to_vec());
 
-    let decoded = Charset::UnoC.transcode_to_utf8(&wire).expect("decode");
-    let segments: Vec<_> = from_bytes(&decoded)
+    let decoded = Encoding::from(Charset::UnoC).decode(&wire).expect("decode");
+    let segments: Vec<_> = from_bytes(decoded.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .expect("parse");
     assert_eq!(segments[0].element_str(0), Some("Müller+Söhne"));
@@ -314,7 +324,7 @@ fn escaping_survives_encoding() {
 
 #[test]
 fn a_header_that_lies_about_the_body_is_refused() {
-    let mut writer = Writer::new(Vec::new()).with_charset(Charset::UnoC);
+    let mut writer = Writer::new(Vec::new()).with_encoding(Charset::UnoC);
     let err = writer
         .begin_interchange(&header("UNOA", "3", "S", "R", "200101", "0900", "IC1"))
         .expect_err("UNB must not declare a repertoire the writer does not encode");
@@ -325,7 +335,7 @@ fn a_header_that_lies_about_the_body_is_refused() {
     assert_eq!(err.stable_code(), "E041");
 
     // The writer's own identifier is always accepted.
-    let mut writer = Writer::new(Vec::new()).with_charset(Charset::UnoC);
+    let mut writer = Writer::new(Vec::new()).with_encoding(Charset::UnoC);
     writer
         .begin_interchange(&header("UNOC", "3", "S", "R", "200101", "0900", "IC1"))
         .expect("matching identifier");
@@ -475,9 +485,11 @@ fn a_utf8_payload_survives_the_decoding_reader() {
     // ones that need no decoding at all.
     let raw = "UNB+UNOY:4+S+R+260101:0900+IC1'NAD+BY+Müller'UNZ+0+IC1'".as_bytes();
     for charset in [Charset::UnoY, Charset::UnoA, Charset::UnoB] {
-        let segments = edifact::from_reader(charset.decoding_reader(std::io::Cursor::new(raw)))
-            .collect::<Result<Vec<_>, _>>()
-            .expect("parse");
+        let segments = edifact::from_reader(
+            Encoding::from(charset).decoding_reader(std::io::Cursor::new(raw)),
+        )
+        .collect::<Result<Vec<_>, _>>()
+        .expect("parse");
         assert_eq!(segments[1].element_str(1), Some("Müller"), "{charset}");
     }
 }
@@ -729,7 +741,7 @@ fn prefixed_unsupported_repertoires_are_refused() {
             ]
             .concat();
             let err = sniff_charset(&raw).expect_err("sniff");
-            assert_eq!(err.stable_code(), code, "sniff_charset {identifier}");
+            assert_eq!(err.stable_code(), code, "sniff_encoding {identifier}");
             for (name, parse) in entry_points() {
                 let err = parse(&raw).expect_err(name);
                 assert_eq!(err.stable_code(), code, "{name} {identifier}");
@@ -889,12 +901,16 @@ fn the_decoding_reader_reports_an_undefined_byte_as_e003() {
     use std::io::Read;
 
     // Latin-3 letters decode to two UTF-8 bytes each; 0xA5 is undefined in UNOG.
-    let mut raw = Charset::UnoG.encode("ĦĤß").unwrap().into_owned();
+    let mut raw = Encoding::from(Charset::UnoG)
+        .encode("ĦĤß")
+        .unwrap()
+        .into_owned();
     raw.push(0xA5);
     let expected = EdifactError::InvalidText { offset: 3 };
 
     for size in [1, 2, 3] {
-        let mut reader = Charset::UnoG.decoding_reader(std::io::Cursor::new(raw.clone()));
+        let mut reader =
+            Encoding::from(Charset::UnoG).decoding_reader(std::io::Cursor::new(raw.clone()));
         let mut buf = vec![0u8; size];
         let error = loop {
             match reader.read(&mut buf) {
@@ -909,7 +925,7 @@ fn the_decoding_reader_reports_an_undefined_byte_as_e003() {
     }
 
     let mut out = Vec::new();
-    let error = Charset::UnoG
+    let error = Encoding::from(Charset::UnoG)
         .decoding_reader(std::io::Cursor::new(raw))
         .read_to_end(&mut out)
         .expect_err("undefined byte");
@@ -954,7 +970,10 @@ fn unol_is_latin_9_and_round_trips_byte_for_byte() {
     let raw = interchange_with("UNOL:4", b"\xA4\xA6\xFC");
     assert_eq!(decoded_name(&raw), Ok("€Šü".to_owned()));
     assert_eq!(
-        Charset::UnoL.encode("€Šü").unwrap().as_ref(),
+        Encoding::from(Charset::UnoL)
+            .encode("€Šü")
+            .unwrap()
+            .as_ref(),
         b"\xA4\xA6\xFC"
     );
     assert!(!Charset::UnoL.permits('¤'));
@@ -1044,4 +1063,9 @@ fn a_repertoire_the_version_does_not_define_is_an_e063_warning() {
     for s001 in ["UNOC:3", "UNOW:X", "UNOL:4", "UNOW:4", "UNOA:1"] {
         assert_eq!(validate(s001), [""; 0], "{s001}");
     }
+}
+
+/// The repertoire `sniff_encoding` reads, for the tests that check only it.
+fn sniff_charset(input: &[u8]) -> Result<Option<Charset>, EdifactError> {
+    sniff_encoding(input).map(|found| found.map(Encoding::charset))
 }

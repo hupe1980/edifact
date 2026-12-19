@@ -354,7 +354,7 @@ dependencies = [
 
 [[package]]
 name = "edifact"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "bolero",
  "criterion",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "edifact-derive"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -383,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "edifact-python"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "edifact",
  "pyo3",

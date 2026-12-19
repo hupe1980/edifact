@@ -30,7 +30,7 @@ Feature `faults` (off by default, no dependencies) adds `edifact::faults`:
 
 ```toml
 [dev-dependencies]
-edifact = { version = "0.23", features = ["faults"] }
+edifact = { version = "0.24", features = ["faults"] }
 ```
 
 Run every case through your receiver and compare with what the crate

@@ -638,7 +638,7 @@ pub enum EdifactError {
         /// recovering scan's fault budget,
         /// [`RecoveryConfig::max_faults`][crate::RecoveryConfig::max_faults] —
         /// `"max_faults"`, or — for the repertoire sniff, see
-        /// [`sniff_charset`][crate::sniff_charset] — `"sniff_window"`, or — for
+        /// [`sniff_encoding`][crate::sniff_encoding] — `"sniff_window"`, or — for
         /// [`InterchangeHeader::read_from`][crate::InterchangeHeader::read_from]
         /// — `"header_read"`.
         limit: &'static str,
@@ -688,7 +688,9 @@ pub enum EdifactError {
     /// produces bytes the receiver decodes as something else — or as nothing at
     /// all — so the writer refuses instead.
     ///
-    /// Also raised by [`Charset::encode`][crate::Charset::encode].
+    /// Also raised by [`Encoding::encode`][crate::Encoding::encode] and
+    /// [`encode_interchange`][crate::encode_interchange] for a character the bytes
+    /// cannot carry.
     #[error(
         "character {character:?} at offset {offset} is not in the {charset} character repertoire"
     )]
@@ -701,18 +703,21 @@ pub enum EdifactError {
         offset: usize,
     },
 
-    /// An interchange header declares a repertoire other than the writer's own.
+    /// An interchange header declares an encoding other than the writer's own:
+    /// another repertoire, or the same one in another byte form (DE 0133).
     ///
-    /// A header that names `UNOA` while the body goes out as ISO 8859-1 is
+    /// A header that names `UNOA` while the body goes out as ISO 8859-1, or
+    /// `UNOC:4::7` while it goes out as ISO 8859-1, is
     /// unreadable at the far end in exactly the way that is hardest to diagnose,
     /// so [`Writer::begin_interchange`][crate::Writer::begin_interchange] refuses
     /// the combination rather than emitting it.
-    #[error("UNB declares repertoire {declared}, but the writer encodes {writer}", declared = escape_control(.declared))]
+    #[error("UNB declares {declared}, but the writer encodes {writer}", declared = escape_control(.declared))]
     CharacterRepertoireMismatch {
-        /// Syntax identifier of the header passed to `begin_interchange`.
+        /// Encoding of the header passed to `begin_interchange`, as
+        /// [`Encoding`][crate::Encoding] displays it (`UNOC`, `UNOC in UTF-8`).
         declared: String,
-        /// Repertoire the writer was bound to with `Writer::with_charset`.
-        writer: &'static str,
+        /// Encoding the writer was bound to with `Writer::with_encoding`.
+        writer: String,
     },
 
     /// The interchange declares a character repertoire this crate cannot decode.
@@ -1569,7 +1574,7 @@ impl EdifactError {
                 "EDIFACT has no representation for NaN or infinity; check the calculation, or omit the element",
             ),
             Self::CharacterRepertoireMismatch { .. } => Some(
-                "Declare the writer's own repertoire in the header, or leave the writer unbound so begin_interchange binds it",
+                "Declare the writer's own encoding (S001 DE 0001 and DE 0133) in the header, or leave the writer unbound so begin_interchange binds it",
             ),
             Self::EmptyInterchange { .. } => Some(
                 "An interchange must carry at least one message or group; send nothing rather than an empty envelope",
@@ -2594,7 +2599,7 @@ mod tests {
             },
             E::CharacterRepertoireMismatch {
                 declared: h(),
-                writer: "x",
+                writer: "x".to_owned(),
             },
             E::UnsupportedCharset {
                 syntax_identifier: h(),

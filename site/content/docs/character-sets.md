@@ -1,6 +1,6 @@
 +++
 title = "Character Sets"
-description = "Decode UNOA-UNOL, UNOW and UNOY interchanges, encode them back, and validate a payload against the repertoire its own UNB declares."
+description = "Decode UNOA-UNOL, UNOW and UNOY interchanges, encode text for the wire, and validate a payload against the repertoire its own UNB declares."
 weight = 25
 +++
 
@@ -28,7 +28,42 @@ assert!(from_bytes(&raw).collect::<Result<Vec<_>, _>>().is_err());
 ```
 
 The same holds for `UNOD`…`UNOL`. `edifact` is UTF-8 throughout: decode at
-the boundary.
+the boundary, and encode on the way out.
+
+## Repertoire and encoding
+
+`UNB` S001 says two things. DE 0001 names the **repertoire**, the characters
+that may appear (`Charset`). DE 0133 names the **encoding**, how they become
+bytes. `Encoding` holds both, and every byte operation goes through it:
+
+| DE 0133 | `UNOA`–`UNOL` | `UNOW`, `UNOY` |
+|---|---|---|
+| absent | single-byte | UTF-8 |
+| `1`, `2` | single-byte | refused |
+| `7` | UTF-8 | UTF-8 |
+| other (UCS-2, UTF-16, `ZZZ`, …) | refused | refused |
+
+A refusal is [`E062`](@/docs/error-reference.md#e062-unsupportedcharacterencoding).
+`UNOC:4::7` is the Latin-1 repertoire written as UTF-8:
+
+```rust
+use edifact::{Charset, Encoding, sniff_encoding};
+
+let raw = "UNB+UNOC:4::7+S+R+20260101:0900+1'UNZ+0+1'";
+let encoding = sniff_encoding(raw.as_bytes())?.expect("a UNB");
+assert_eq!(encoding, Encoding::new(Charset::UnoC, Some("7"))?);
+assert_eq!(encoding.charset(), Charset::UnoC);
+assert!(encoding.is_utf8());
+
+// The same text in the two forms.
+assert_eq!(&*encoding.encode("Prüfung")?, "Prüfung".as_bytes());
+assert_eq!(&*Encoding::from(Charset::UnoC).encode("Prüfung")?, b"Pr\xFCfung");
+# Ok::<(), edifact::EdifactError>(())
+```
+
+`sniff_encoding` reads raw bytes; `InterchangeHeader::encoding` gives the same
+value for a parsed or built header. A bare `Charset` converts to its encoding
+with DE 0133 absent.
 
 ## Decoding a whole interchange
 
@@ -64,19 +99,58 @@ assert!(matches!(decode_interchange(ascii)?, Cow::Borrowed(_)));
 **Spans index the decoded buffer.** Transcoding turns `0xFC` into two bytes, so
 every downstream `Span` points into the buffer `decode_interchange` returned.
 
+## Encoding text for the wire
+
+`encode_interchange` is the inverse: it reads the text's own `UNB` and returns
+the bytes it declares. Use it for an editor buffer, a template or a fixture
+that must be sent, stored or passed to a byte-level entry point:
+
+```rust
+use edifact::{decode_interchange, encode_interchange};
+
+let text = "UNB+UNOC:3+S+R+260101:0900+1'FTX+AAA+++Prüfung'UNZ+0+1'";
+let bytes = encode_interchange(text)?;
+assert!(bytes.windows(3).any(|w| w == b"r\xFCf"));      // ISO 8859-1
+assert_eq!(&*decode_interchange(&bytes)?, text.as_bytes());
+
+let text = "UNB+UNOC:4::7+S+R+20260101:0900+1'FTX+AAA+++Prüfung'UNZ+0+1'";
+assert_eq!(&*encode_interchange(text)?, text.as_bytes()); // UTF-8, borrowed
+# Ok::<(), edifact::EdifactError>(())
+```
+
+ASCII text, the UTF-8 forms and text without `UNB` come back borrowed; the
+prologue is kept. A character the bytes cannot carry is
+[`E038`](@/docs/error-reference.md#e038-characternotinrepertoire) at its byte
+offset in the text:
+
+```rust
+use edifact::{EdifactError, encode_interchange};
+
+let text = "UNB+UNOC:3+S+R+260101:0900+1'FTX+AAA+++5 €'UNZ+0+1'";
+let err = encode_interchange(text).unwrap_err();
+assert!(matches!(
+    err,
+    EdifactError::CharacterNotInRepertoire { character: '€', offset: 41, .. }
+));
+```
+
+Encoding checks bytes, not the repertoire: `UNOA` text with a lower-case
+letter encodes, and charset validation reports the letter. The writer refuses
+it.
+
 ## Byte order mark and leading whitespace
 
 The repertoire is read after the prologue the parser skips — a UTF-8 byte order
 mark and whitespace — which is kept verbatim:
 
 ```rust
-use edifact::{Charset, from_bytes_decoded, sniff_charset};
+use edifact::{Charset, from_bytes_decoded, sniff_encoding};
 
 let mut raw = b"\xEF\xBB\xBF\r\nUNB+UNOC:3+S+R+260101:0900+IC1'NAD+BY+M".to_vec();
 raw.push(0xFC);
 raw.extend_from_slice(b"ller'UNZ+0+IC1'");
 
-assert_eq!(sniff_charset(&raw)?, Some(Charset::UnoC));
+assert_eq!(sniff_encoding(&raw)?.map(|e| e.charset()), Some(Charset::UnoC));
 assert_eq!(from_bytes_decoded(&raw)?[1].element_str(1), Some("Müller"));
 # Ok::<(), edifact::EdifactError>(())
 ```
@@ -90,8 +164,8 @@ undecoded. Input that is only prologue passes through. When `max_input_bytes`
 ends inside the prologue, the `*_decoded_with_config` functions report that
 limit instead.
 
-`Charset::decode`, `transcode_to_utf8` and `decoding_reader` transcode every
-byte they are given, a leading byte order mark included.
+`Encoding::decode` and `Encoding::decoding_reader` decode every byte they are
+given, a leading byte order mark included.
 
 ## Decoding a stream
 
@@ -114,15 +188,15 @@ assert_eq!(segments[1].element_str(1), Some("Müller"));
 ```
 
 UTF-8 streams and streams without `UNB` pass through unchanged. When the
-repertoire is known in advance, `Charset::decoding_reader` skips the sniff:
+encoding is known in advance, `Encoding::decoding_reader` skips the sniff:
 
 ```rust
-use edifact::{Charset, from_reader};
+use edifact::{Charset, Encoding, from_reader};
 
 # let mut raw = b"UNB+UNOC:3+S+R+260101:0900+IC1'NAD+BY+M".to_vec();
 # raw.push(0xFC);
 # raw.extend_from_slice(b"ller'UNZ+0+IC1'");
-let reader = Charset::UnoC.decoding_reader(std::io::Cursor::new(raw));
+let reader = Encoding::from(Charset::UnoC).decoding_reader(std::io::Cursor::new(raw));
 let segments: Vec<_> = from_reader(reader).collect::<Result<_, _>>()?;
 # assert_eq!(segments[1].element_str(1), Some("Müller"));
 # Ok::<(), edifact::EdifactError>(())
@@ -131,12 +205,12 @@ let segments: Vec<_> = from_reader(reader).collect::<Result<_, _>>()?;
 ## Writing
 
 A `UNOC` header over a UTF-8 body arrives as mojibake. Bind the writer to the
-repertoire:
+encoding (a `Charset` or an `Encoding`):
 
 ```rust
 use edifact::{Charset, Writer};
 
-let mut writer = Writer::new(Vec::new()).with_charset(Charset::UnoC);
+let mut writer = Writer::new(Vec::new()).with_encoding(Charset::UnoC);
 writer.write_composites("NAD", &[&["BY"], &["Müller"]])?;
 
 // `ü` goes out as the single Latin-1 byte 0xFC.
@@ -144,21 +218,26 @@ assert_eq!(writer.finish()?, b"NAD+BY+M\xFCller'".to_vec());
 # Ok::<(), edifact::EdifactError>(())
 ```
 
-A character the repertoire cannot carry is refused
-([`E038`](@/docs/error-reference.md#e038-characternotinrepertoire)):
+A character outside the repertoire is refused
+([`E038`](@/docs/error-reference.md#e038-characternotinrepertoire)), by the
+same rule in the single-byte form and in UTF-8:
 
 ```rust
 use edifact::{Charset, EdifactError, Writer};
 
-let mut writer = Writer::new(Vec::new()).with_charset(Charset::UnoA);
+let mut writer = Writer::new(Vec::new()).with_encoding(Charset::UnoA);
 // Level A is upper-case only.
-let err = writer.write_composites("NAD", &[&["BY"], &["Müller"]]).unwrap_err();
-assert!(matches!(err, EdifactError::CharacterNotInRepertoire { .. }));
+let err = writer.write_composites("NAD", &[&["BY"], &["Acme"]]).unwrap_err();
+assert!(matches!(
+    err,
+    EdifactError::CharacterNotInRepertoire { character: 'c', offset: 1, .. }
+));
 ```
 
-A `UNB` declaring a repertoire other than the writer's is refused
-([`E041`](@/docs/error-reference.md#e041-characterrepertoiremismatch)).
-`begin_interchange` binds an unbound writer to its header's repertoire.
+`begin_interchange` binds an unbound writer to its header's encoding; a
+header declaring another one, `UNOC:4::7` for a writer bound to `UNOC`, is
+[`E041`](@/docs/error-reference.md#e041-characterrepertoiremismatch).
+`InterchangeBuilder` writes segments and message text by the same rule.
 
 ## Validating the payload against the header
 
@@ -214,31 +293,6 @@ issue.
 multi-byte encodings break byte-level delimiter scanning. They report
 [`E039`](@/docs/error-reference.md#e039-unsupportedcharset).
 
-## Character encoding (DE 0133)
-
-`UNB` S001 DE 0133 says how the repertoire is encoded. Every decoding entry
-point reads it before decoding a payload byte:
-
-| DE 0133 | `UNOA`–`UNOL` | `UNOW`, `UNOY` |
-|---|---|---|
-| absent | single-byte default | UTF-8 |
-| `1`, `2` | single-byte default | refused |
-| `7` | UTF-8 | UTF-8 |
-| other (UCS-2, UTF-16, `ZZZ`, …) | refused | refused |
-
-A refusal is [`E062`](@/docs/error-reference.md#e062-unsupportedcharacterencoding).
-`UNOC:4::7` is UTF-8 checked against Latin-1, and the writer emits UTF-8 for
-such a header.
-
-```rust
-use edifact::decode_interchange;
-
-let raw = "UNB+UNOC:4::7+S+R+20260101:0900+1'NAD+BY+Müller'UNZ+0+1'";
-let decoded = decode_interchange(raw.as_bytes())?;
-assert_eq!(&*decoded, raw.as_bytes());
-# Ok::<(), edifact::EdifactError>(())
-```
-
 ## Syntax versions
 
 `UNB` S001 DE 0002 is `1`–`4` or `X`; any other value is
@@ -254,21 +308,22 @@ from charset validation; the data still decodes.
 
 A byte the repertoire leaves undefined (ISO 8859-6 has 45) is an error, never a
 replacement character. Every decoding entry point
-(`Charset::decode`, `decoding_reader`, `decode_reader`, `from_bytes_decoded`,
+(`Encoding::decode`, `decoding_reader`, `decode_reader`, `from_bytes_decoded`,
 `from_reader_decoded`) reports [`E003`](@/docs/error-reference.md#e003-invalidtext)
 at the byte's offset in the raw input; the streaming paths yield the segments
 before it first.
 
 ```rust
-use edifact::{Charset, EdifactError};
+use edifact::{Charset, EdifactError, Encoding};
 use std::io::Read;
 
 // 0xA1 is undefined in ISO 8859-6.
-let err = Charset::UnoI.decode(b"AB\xA1CD").unwrap_err();
+let arabic = Encoding::from(Charset::UnoI);
+let err = arabic.decode(b"AB\xA1CD").unwrap_err();
 assert!(matches!(err, EdifactError::InvalidText { offset: 2 }));
 
 let mut out = Vec::new();
-let err = Charset::UnoI
+let err = arabic
     .decoding_reader(&b"AB\xA1CD"[..])
     .read_to_end(&mut out)
     .unwrap_err();

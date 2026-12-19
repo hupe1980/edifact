@@ -887,7 +887,7 @@ fn errors_that_are_not_subject_faults_have_no_location() {
         },
         EdifactError::CharacterRepertoireMismatch {
             declared: "UNOA".into(),
-            writer: "UNOC",
+            writer: "UNOC".to_owned(),
         },
         EdifactError::ActionNotPermitted {
             segment_tag: "UCI",

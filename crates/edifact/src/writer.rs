@@ -1,7 +1,7 @@
 //! EDIFACT writer — serializes [`Segment`]s to wire format.
 
 use crate::{
-    charset::Charset,
+    charset::{Charset, Encoding, offset_in_text},
     envelope::MessageIdentifier,
     error::EdifactError,
     header::{InterchangeHeader, SyntaxVersion},
@@ -316,14 +316,12 @@ pub struct Writer<W: Write> {
     /// segment.  Written before the next value; dropped at the segment end,
     /// which is what truncates trailing empty elements and components.
     pending: SmallVec<[u8; 16]>,
-    /// Repertoire every value is encoded into, when the writer is bound to one.
+    /// Encoding every value is checked against and written in, when the
+    /// writer is bound to one.
     ///
     /// `None` emits UTF-8 unchecked, which is correct for `UNOY` and for any
     /// payload that happens to be ASCII.
-    charset: Option<Charset>,
-    /// Values go out as UTF-8, checked against `charset`: the header declared
-    /// UTF-8 (`UNB` S001 DE 0133 `7`) for a single-byte repertoire.
-    utf8: bool,
+    encoding: Option<Encoding>,
     /// The interchange opened by `begin_interchange`, while it is open.
     interchange: Option<OpenInterchange>,
     /// Why the writer stopped writing, once a failure left the sink in an
@@ -411,8 +409,7 @@ impl<W: Write> Writer<W> {
             message_start_count: 0,
             open_tag: *b"   ",
             pending: SmallVec::new(),
-            charset: None,
-            utf8: false,
+            encoding: None,
             interchange: None,
             poisoned: None,
         }
@@ -500,25 +497,28 @@ impl<W: Write> Writer<W> {
         result
     }
 
-    /// Bind this writer to a character repertoire.
+    /// Bind this writer to an encoding: a [`Charset`] (DE 0133 absent) or an
+    /// [`Encoding`].
     ///
-    /// Every value is then encoded into `charset` rather than emitted as UTF-8,
-    /// and a character the repertoire cannot carry is rejected with
+    /// Every value is then written in `encoding` rather than emitted as UTF-8,
+    /// and a character outside the repertoire is rejected with
     /// [`EdifactError::CharacterNotInRepertoire`] instead of being written as
-    /// bytes the receiver decodes as something else.
+    /// bytes the receiver refuses or decodes as something else. The repertoire
+    /// rule is [`Charset::permits`] whatever the byte form: `UNOA` refuses a
+    /// lower-case letter in its single-byte form and in UTF-8 alike.
     ///
     /// This is the write-side counterpart of
     /// [`decode_interchange`][crate::decode_interchange]: a `UNOC` interchange
     /// must go out as ISO 8859-1, not UTF-8, or `ü` arrives as two mojibake
     /// characters. [`begin_interchange`](Self::begin_interchange) binds an
-    /// unbound writer to the header's repertoire.
+    /// unbound writer to the header's encoding.
     ///
     /// # Example
     ///
     /// ```
     /// use edifact::{Charset, Writer};
     ///
-    /// let mut writer = Writer::new(Vec::new()).with_charset(Charset::UnoC);
+    /// let mut writer = Writer::new(Vec::new()).with_encoding(Charset::UnoC);
     /// writer.write_composites("NAD", &[&["BY"], &["Müller"]])?;
     /// // `ü` goes out as the single Latin-1 byte 0xFC.
     /// assert_eq!(writer.finish()?, b"NAD+BY+M\xFCller'".to_vec());
@@ -530,21 +530,24 @@ impl<W: Write> Writer<W> {
     /// ```
     /// use edifact::{Charset, EdifactError, Writer};
     ///
-    /// let mut writer = Writer::new(Vec::new()).with_charset(Charset::UnoA);
+    /// let mut writer = Writer::new(Vec::new()).with_encoding(Charset::UnoA);
     /// // Level A is upper-case only.
-    /// let err = writer.write_composites("NAD", &[&["BY"], &["Müller"]]).unwrap_err();
-    /// assert!(matches!(err, EdifactError::CharacterNotInRepertoire { .. }));
+    /// let err = writer.write_composites("NAD", &[&["BY"], &["Acme"]]).unwrap_err();
+    /// assert!(matches!(
+    ///     err,
+    ///     EdifactError::CharacterNotInRepertoire { character: 'c', offset: 1, .. }
+    /// ));
     /// ```
     #[must_use]
-    pub fn with_charset(mut self, charset: Charset) -> Self {
-        self.charset = Some(charset);
+    pub fn with_encoding(mut self, encoding: impl Into<Encoding>) -> Self {
+        self.encoding = Some(encoding.into());
         self
     }
 
-    /// The repertoire this writer encodes into, if it is bound to one.
+    /// The encoding this writer writes in, if it is bound to one.
     #[must_use]
-    pub fn charset(&self) -> Option<Charset> {
-        self.charset
+    pub fn encoding(&self) -> Option<Encoding> {
+        self.encoding
     }
 
     /// Create a writer that uses `ssa`'s delimiters **without** emitting a `UNA`.
@@ -1076,18 +1079,8 @@ impl<W: Write> Writer<W> {
     /// always satisfies that.
     #[inline]
     fn write_text(&mut self, text: &str) -> Result<(), EdifactError> {
-        match self.charset {
-            Some(charset) if self.utf8 => {
-                if let Some((offset, character)) = charset.first_violation(text) {
-                    return Err(EdifactError::CharacterNotInRepertoire {
-                        charset: charset.syntax_identifier(),
-                        character,
-                        offset,
-                    });
-                }
-                self.inner.write_all(text.as_bytes())?;
-            }
-            Some(charset) => self.inner.write_all(&charset.encode(text)?)?,
+        match self.encoding {
+            Some(encoding) => self.inner.write_all(&checked_encode(encoding, text)?)?,
             None => self.inner.write_all(text.as_bytes())?,
         }
         Ok(())
@@ -1166,13 +1159,13 @@ impl<W: Write> Writer<W> {
             });
         }
         let unb = header.to_segment()?;
-        let charset = header.charset;
-        if let Some(bound) = self.charset
-            && bound != charset
+        let encoding = header.encoding()?;
+        if let Some(bound) = self.encoding
+            && bound != encoding
         {
             return Err(EdifactError::CharacterRepertoireMismatch {
-                declared: charset.syntax_identifier().to_owned(),
-                writer: bound.syntax_identifier(),
+                declared: encoding.to_string(),
+                writer: bound.to_string(),
             });
         }
         // A `UNA` declares the repetition separator in version 4 and `X` only.
@@ -1181,11 +1174,8 @@ impl<W: Write> Writer<W> {
         {
             return Err(EdifactError::InvalidUna { offset: None });
         }
-        let encoding = header.character_encoding.as_deref().unwrap_or("");
-        let utf8 = charset.decoder_for(encoding)? == Charset::UnoW;
-        check_repertoire(Some(charset), &unb)?;
-        self.charset = Some(charset);
-        self.utf8 = utf8;
+        check_repertoire(Some(encoding.charset()), &unb)?;
+        self.encoding = Some(encoding);
         self.write_segment(&unb)?;
         self.interchange = Some(OpenInterchange {
             control_ref: header.control_ref.clone(),
@@ -1334,7 +1324,7 @@ fn check_repetition(ssa: &ServiceStringAdvice, seg: &Segment<'_>) -> Result<(), 
     Ok(())
 }
 
-/// Refuse a value of `seg` that `charset` cannot carry.
+/// Refuse a value of `seg` outside `charset` ([`Charset::permits`]).
 fn check_repertoire(charset: Option<Charset>, seg: &Segment<'_>) -> Result<(), EdifactError> {
     let Some(charset) = charset else {
         return Ok(());
@@ -1342,11 +1332,66 @@ fn check_repertoire(charset: Option<Charset>, seg: &Segment<'_>) -> Result<(), E
     for element in &seg.elements {
         for components in element.repetitions() {
             for (value, _) in components {
-                charset.encode(value)?;
+                refuse_outside(charset, value)?;
             }
         }
     }
     Ok(())
+}
+
+/// Refuse the first character of `text` outside `charset`.
+fn refuse_outside(charset: Charset, text: &str) -> Result<(), EdifactError> {
+    match charset.first_violation(text) {
+        Some((offset, character)) => Err(EdifactError::CharacterNotInRepertoire {
+            charset: charset.syntax_identifier(),
+            character,
+            offset,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// `text` in `encoding`, refused when a character is outside the repertoire:
+/// the one rule of every write path, whatever the byte form.
+fn checked_encode(encoding: Encoding, text: &str) -> Result<Cow<'_, [u8]>, EdifactError> {
+    let charset = encoding.charset();
+    // An ISO 8859 part's single-byte code is exactly its repertoire, so
+    // encoding checks it; the ASCII subsets and the UTF-8 form need the
+    // repertoire rule first.
+    if encoding.is_utf8() || matches!(charset, Charset::UnoA | Charset::UnoB) {
+        refuse_outside(charset, text)?;
+    }
+    encoding.encode(text)
+}
+
+/// [`checked_encode`] for wrapped message text, whose active service
+/// characters are syntax, not values: they pass whatever the repertoire, as the
+/// writer emits them for segments.
+fn checked_encode_message<'t>(
+    encoding: Encoding,
+    text: &'t str,
+    ssa: &ServiceStringAdvice,
+) -> Result<Cow<'t, [u8]>, EdifactError> {
+    let charset = encoding.charset();
+    let service = [
+        ssa.component_sep,
+        ssa.element_sep,
+        ssa.release_char,
+        ssa.segment_term,
+        ssa.repetition_sep,
+    ];
+    let syntax = |c: char| u8::try_from(c).is_ok_and(|b| service.contains(&b));
+    if let Some((offset, character)) = text
+        .char_indices()
+        .find(|&(_, c)| !charset.permits(c) && !syntax(c))
+    {
+        return Err(EdifactError::CharacterNotInRepertoire {
+            charset: charset.syntax_identifier(),
+            character,
+            offset,
+        });
+    }
+    encoding.encode(text)
 }
 
 /// `seg` as it reads back after writing: trailing empty components,
@@ -1570,7 +1615,8 @@ impl MessageBuilder {
         })
     }
 
-    /// Refuse values `charset` cannot carry, as a bound [`Writer`] does.
+    /// Refuse values outside `charset` ([`Charset::permits`]), as a bound
+    /// [`Writer`] does.
     pub fn with_charset(mut self, charset: Charset) -> Self {
         self.charset = Some(charset);
         self
@@ -1805,7 +1851,7 @@ impl InterchangeBuilder {
             Writer::with_una(Vec::new(), ssa)?
         };
         writer.begin_interchange(&self.header)?;
-        let charset = self.header.charset;
+        let encoding = self.header.encoding()?;
         let mut references = HashSet::new();
         for message in &self.messages {
             match message {
@@ -1821,18 +1867,8 @@ impl InterchangeBuilder {
                         .collect::<Result<Vec<_>, _>>()?;
                     let range = check_text_bounds(text.as_bytes(), &segments)?;
                     check_one_message(&segments, version, &mut references)?;
-                    let encoded = charset.encode(&text[range.clone()]).map_err(|e| match e {
-                        EdifactError::CharacterNotInRepertoire {
-                            charset,
-                            character,
-                            offset,
-                        } => EdifactError::CharacterNotInRepertoire {
-                            charset,
-                            character,
-                            offset: offset + range.start,
-                        },
-                        other => other,
-                    })?;
+                    let encoded = checked_encode_message(encoding, &text[range.clone()], &ssa)
+                        .map_err(|e| offset_in_text(e, range.start))?;
                     writer.write_verbatim_message(&encoded, segments.len() as u64)?;
                 }
             }
@@ -2499,7 +2535,7 @@ mod tests {
         let mut w = Writer::new(Vec::new());
         w.begin_interchange(&v3()).unwrap();
         assert_eq!(w.inner, b"UNB+UNOC:3+S+R+260101:0900+IC1'");
-        assert_eq!(w.charset(), Some(Charset::UnoC));
+        assert_eq!(w.encoding(), Some(Encoding::from(Charset::UnoC)));
         let v4 = header("UNOC", "4", "S", "R", "20260101", "0900", "IC1");
         let mut w = Writer::new(Vec::new());
         w.begin_interchange(&v4).unwrap();
@@ -2514,7 +2550,7 @@ mod tests {
         refused(&mut w, "E024", |w| w.begin_interchange(&v3()));
         refused(&mut w, "E042", |w| w.end_interchange());
 
-        let mut bound = Writer::new(Vec::new()).with_charset(Charset::UnoA);
+        let mut bound = Writer::new(Vec::new()).with_encoding(Charset::UnoA);
         refused(&mut bound, "E041", |w| w.begin_interchange(&v3()));
 
         let ssa = ServiceStringAdvice::for_syntax_version(Some(crate::SyntaxVersion::V4));

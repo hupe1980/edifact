@@ -160,7 +160,7 @@ fn session_service_string_advice() -> Vec<u8> {
 }
 
 fn session_charset() -> Vec<u8> {
-    let mut w = Writer::new(Vec::new()).with_charset(Charset::UnoC);
+    let mut w = Writer::new(Vec::new()).with_encoding(Charset::UnoC);
     w.begin_interchange(&header("UNOC", "3", "S", "R", "200101", "0900", "IC1"))
         .unwrap();
     w.write_composites("NAD", &[&["BY"][..], &["Müller+Söhne"][..]])
@@ -270,7 +270,7 @@ fn session_emitter_with_una() -> Vec<u8> {
 }
 
 fn session_emitter_charset() -> Vec<u8> {
-    let mut e = WriterEmitter::new(Vec::new()).with_charset(Charset::UnoC);
+    let mut e = WriterEmitter::new(Vec::new()).with_encoding(Charset::UnoC);
     e.emit(EdifactEvent::start("NAD")).unwrap();
     e.emit(EdifactEvent::element("Müller")).unwrap();
     e.emit(EdifactEvent::EndSegment).unwrap();
@@ -471,7 +471,7 @@ fn abort_on_failing_sink() {
 
 #[test]
 fn abort_on_charset_error_mid_value() {
-    let mut w = Writer::new(Vec::new()).with_charset(Charset::UnoC);
+    let mut w = Writer::new(Vec::new()).with_encoding(Charset::UnoC);
     w.begin_interchange(&header("UNOC", "3", "S", "R", "200101", "0900", "IC1"))
         .unwrap();
     {
@@ -634,7 +634,7 @@ fn a_flush_failure_is_reported_by_finish() {
 #[test]
 fn refusal_does_not_poison() {
     let refused_session = || {
-        let mut w = Writer::new(Vec::new()).with_charset(Charset::UnoC);
+        let mut w = Writer::new(Vec::new()).with_encoding(Charset::UnoC);
         assert!(matches!(
             w.write_simple("bgm", &["220"]),
             Err(EdifactError::InvalidSegmentTag { .. })
@@ -668,7 +668,7 @@ fn refusal_does_not_poison() {
         w.finish().unwrap()
     };
     let clean_session = || {
-        let mut w = Writer::new(Vec::new()).with_charset(Charset::UnoC);
+        let mut w = Writer::new(Vec::new()).with_encoding(Charset::UnoC);
         w.begin_interchange(&header("UNOC", "3", "S", "R", "200101", "0900", "IC1"))
             .unwrap();
         let mut msg = w

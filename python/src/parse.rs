@@ -192,6 +192,39 @@ fn parse(
     })
 }
 
+/// Encode interchange text into the bytes its own `UNB` declares (DE 0001 and
+/// DE 0133): the inverse of [`decode_interchange`].
+#[pyfunction]
+fn encode_interchange<'py>(py: Python<'py>, text: PyBackedStr) -> PyResult<Bound<'py, PyBytes>> {
+    let encoded = py.detach(|| edifact::encode_interchange(&text).map(Cow::into_owned));
+    match encoded {
+        Ok(bytes) => Ok(PyBytes::new(py, &bytes)),
+        Err(error) => {
+            let family = match error {
+                EdifactError::CharacterNotInRepertoire { .. } => Family::Write,
+                _ => Family::Parse,
+            };
+            Err(to_py(family, &error, Some(text.as_bytes())))
+        }
+    }
+}
+
+/// Decode interchange bytes to text, reading the encoding from their own `UNB`.
+#[pyfunction]
+fn decode_interchange<'py>(py: Python<'py>, data: PyBackedBytes) -> PyResult<Bound<'py, PyString>> {
+    let decoded = py.detach(|| {
+        // Input without a `UNB` comes back unchecked; the text must be UTF-8.
+        let bytes = edifact::decode_interchange(&data)?.into_owned();
+        String::from_utf8(bytes).map_err(|e| EdifactError::InvalidText {
+            offset: e.utf8_error().valid_up_to(),
+        })
+    });
+    match decoded {
+        Ok(text) => Ok(PyString::new(py, &text)),
+        Err(error) => Err(to_py(Family::Parse, &error, Some(&data))),
+    }
+}
+
 // ── views ──────────────────────────────────────────────────────────────────
 
 /// Where a segment lives: in a parsed buffer, or owned by a stream item.
@@ -904,6 +937,8 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse, m)?)?;
     m.add_function(wrap_pyfunction!(iter_segments, m)?)?;
     m.add_function(wrap_pyfunction!(iter_messages, m)?)?;
+    m.add_function(wrap_pyfunction!(encode_interchange, m)?)?;
+    m.add_function(wrap_pyfunction!(decode_interchange, m)?)?;
     m.add_class::<Interchange>()?;
     m.add_class::<Message>()?;
     m.add_class::<SegmentView>()?;

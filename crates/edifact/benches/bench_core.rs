@@ -126,6 +126,32 @@ fn bench_serialize_escape_heavy(b: Bencher) {
     b.bench(|| segments_to_bytes(black_box(&segments)).expect("escape-heavy write"));
 }
 
+/// A writer bound to `UNOC` with Latin-1 values: every value is checked against
+/// the repertoire and encoded byte by byte.
+#[divan::bench]
+fn bench_write_unoc_latin1(b: Bencher) {
+    use edifact::{Charset, Element, Segment, Writer};
+    let segments: Vec<Segment<'static>> = (0..256)
+        .map(|_| {
+            Segment::new(
+                "NAD",
+                vec![
+                    Element::of(&["BY"]),
+                    Element::of(&["Müller Straße 12", "Köln"]),
+                    Element::of(&["plain value"]),
+                ],
+            )
+        })
+        .collect();
+    b.bench(|| {
+        let mut writer = Writer::new(Vec::with_capacity(16 * 1024)).with_encoding(Charset::UnoC);
+        for segment in black_box(&segments) {
+            writer.write_segment(segment).expect("UNOC write");
+        }
+        writer.finish().expect("finish")
+    });
+}
+
 // ── round-trip benchmark ───────────────────────────────────────────────────────
 
 #[divan::bench]

@@ -525,6 +525,37 @@ impl InterchangeHeader {
         crate::InterchangeAddress::of_header(self)
     }
 
+    /// The wire encoding this header declares: the repertoire (S001 DE 0001) in
+    /// the form DE 0133 selects, by the table [`Encoding`][crate::Encoding]
+    /// documents. Decoding, encoding and the writer all use this value.
+    ///
+    /// ```
+    /// use edifact::{Charset, InterchangeHeader, Party, PreparationDateTime, SyntaxVersion};
+    ///
+    /// let header = InterchangeHeader::new(
+    ///     Charset::UnoC,
+    ///     SyntaxVersion::V4,
+    ///     Party::new("S"),
+    ///     Party::new("R"),
+    ///     PreparationDateTime::new(2026, 1, 1, 9, 0)?,
+    ///     "1",
+    /// )
+    /// .with_character_encoding("7");
+    /// let encoding = header.encoding()?;
+    /// assert_eq!(encoding.charset(), Charset::UnoC);
+    /// assert!(encoding.is_utf8());
+    /// assert_eq!(&*encoding.encode("Prüfung")?, "Prüfung".as_bytes());
+    /// # Ok::<(), edifact::EdifactError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::UnsupportedCharacterEncoding`] for a DE 0133 value the
+    /// crate does not decode.
+    pub fn encoding(&self) -> Result<crate::Encoding, EdifactError> {
+        crate::Encoding::new(self.charset, self.character_encoding.as_deref())
+    }
+
     /// A header with the mandatory positions; every optional one absent.
     #[must_use]
     pub fn new(

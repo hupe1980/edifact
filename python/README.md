@@ -36,7 +36,8 @@ views over one buffer; text is made when you ask for it. `iter_segments` and
 `iter_messages` stream a file or a binary file object one segment or message
 at a time. Limits apply unless you lift them: 64 KiB per segment, 16 MiB per
 message, 256 MiB in all (`edifact.Limits`). `decode=True` decodes the
-character set the `UNB` declares.
+encoding the `UNB` declares; `encode_interchange(text)` and
+`decode_interchange(data)` convert between interchange text and those bytes.
 
 For asyncio, trio or any source that hands you bytes in pieces, `FeedParser`
 does no I/O and returns the segments each chunk completes, with the same

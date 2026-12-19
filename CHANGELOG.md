@@ -10,6 +10,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-19
+
+The wire encoding is a value: `Encoding` holds the repertoire (DE 0001) and
+the byte form (DE 0133), and every decode, encode and write path uses it.
+Breaking changes are listed under **Migration**.
+
+### Added
+
+- `Encoding` (`new(charset, de0133)`, `From<Charset>`, `charset`, `is_utf8`,
+  `decode`, `encode`, `decoding_reader`), `sniff_encoding`, and
+  `InterchangeHeader::encoding`, all by one DE 0133 table.
+- `encode_interchange`: interchange text to the bytes its own `UNB` declares,
+  the inverse of `decode_interchange`; borrowed for ASCII and UTF-8. Bolero
+  target `fuzz_parity_encode_roundtrip`.
+- Python: `encode_interchange` (`WriteError` `E038`) and `decode_interchange`.
+
+### Fixed
+
+- `InterchangeBuilder` wrote text messages under `UNOC:4::7` as ISO 8859-1
+  inside a UTF-8 interchange; it now encodes by the header.
+- The writer's repertoire check depended on DE 0133: `UNOA:3` accepted
+  `Acme`, `UNOA:4::7` refused it. Every write path (writer, emitter, message
+  and interchange builder) now refuses a character outside the repertoire in
+  both byte forms.
+- `Contrl::to_interchange_string` decodes through the reply's own `UNB`.
+
+### Migration
+
+| 0.23 | 0.24 |
+|---|---|
+| `sniff_charset(raw)?` | `sniff_encoding(raw)?.map(Encoding::charset)` |
+| `Charset::UnoC.decode(b)` / `.encode(t)` / `.decoding_reader(r)` | `Encoding::from(Charset::UnoC).decode(b)` / … — or `header.encoding()?` to honour DE 0133 |
+| `Charset::transcode_to_utf8(b)` | `Encoding::decode(b)`, or `decode_interchange` for a whole interchange |
+| `Charset::is_utf8()` | `Encoding::is_utf8()` (bytes are UTF-8: `UNOW`, `UNOY`, DE 0133 `7`) |
+| `Writer::with_charset(c)` / `Writer::charset()` | `Writer::with_encoding(c)` / `Writer::encoding()` |
+| `WriterEmitter::with_charset(c)` | `WriterEmitter::with_encoding(c)` |
+| `CharacterRepertoireMismatch { writer: &'static str, .. }` | `writer: String`; both fields as `Encoding` displays (`UNOC in UTF-8`) |
+| Lower-case or other non-level-A values written under `UNOA:3`/`UNOB:3` | Refused with `E038`, as under DE 0133 `7` |
+
 ## [0.23.0] — 2026-12-19
 
 The Python package `edifact` on PyPI; a sans-I/O `FeedParser` for bytes as
