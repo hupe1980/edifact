@@ -80,6 +80,11 @@ fn release_and_repetition_edges() {
         b"BGM+220'\r\nNAD+BY'",
         b"\xEF\xBB\xBF  BGM+1'",
         b"BGM+1'UNA:+.? 'BGM+2'",
+        // A space or a control character as an active service character.
+        b"\nUNA? :\n\r+",
+        b"UNA:+. *'BGM+1'",
+        b"UNA:+.?*\nBGM+1\n",
+        b"UNA:+ ? 'BGM+1,5'",
         b"BGM+\xC3?\xA9'",
         b"BGM+?\xC3\xA9'",
     ] {

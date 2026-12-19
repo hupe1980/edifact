@@ -51,17 +51,21 @@ pub fn decode(input: &[u8]) -> Option<Vec<RefSegment>> {
     let chars = if let Some(una) = rest.strip_prefix(b"UNA") {
         let advice = una.get(..6)?;
         rest = &una[6..];
-        let [
-            component,
-            element,
-            _decimal,
-            release,
-            repetition,
-            terminator,
-        ] = advice
-        else {
+        let [component, element, decimal, release, repetition, terminator] = advice else {
             return None;
         };
+        // UNA positions are `an1`: graphic characters. A space is allowed only
+        // as the decimal mark and as "repetition separator not used" (JWG1
+        // UNA: no space in positions 010, 020, 040, 050 or 060).
+        let graphic = |b: u8| (0x21..=0x7E).contains(&b);
+        if !(0x20..=0x7E).contains(decimal)
+            || ![*component, *element, *release, *terminator]
+                .into_iter()
+                .all(graphic)
+            || !(*repetition == b' ' || graphic(*repetition))
+        {
+            return None;
+        }
         let repetition = (*repetition != b' ').then_some(*repetition);
         let mut active = vec![*component, *element, *release, *terminator];
         active.extend(repetition);
