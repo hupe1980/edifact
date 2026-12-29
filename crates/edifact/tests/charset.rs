@@ -1125,3 +1125,42 @@ fn a_head_split_at_any_byte_decodes_alike() {
         assert_eq!(whole, bytewise, "{raw:?}");
     }
 }
+
+/// A source that gives one byte per read.
+struct Trickle<'a>(&'a [u8]);
+
+impl std::io::Read for Trickle<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.len().min(out.len()).min(1);
+        out[..n].copy_from_slice(&self.0[..n]);
+        self.0 = &self.0[n..];
+        Ok(n)
+    }
+}
+
+/// The same number of bytes costs the same in one long head as in many short
+/// ones: the head is not scanned again for every read.
+#[test]
+fn a_trickled_head_is_sniffed_in_linear_time() {
+    fn cost(head: &[u8], times: usize) -> std::time::Duration {
+        (0..7)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                for _ in 0..times {
+                    std::hint::black_box(edifact::decode_reader(Trickle(head)).is_ok());
+                }
+                start.elapsed()
+            })
+            .min()
+            .expect("seven runs")
+    }
+    let blank = |n: usize| [&vec![b' '; n][..], b"UNB+UNOC:3+S'"].concat();
+    let s001 = |n: usize| [b"UNB+UNOC:3", &vec![b':'; n][..], b"+S'"].concat();
+    for (long, short) in [(blank(4000), blank(250)), (s001(4000), s001(250))] {
+        let (one, many) = (cost(&long, 4), cost(&short, 64));
+        assert!(
+            one < many * 4,
+            "one long head {one:?}, 16 short ones {many:?}"
+        );
+    }
+}

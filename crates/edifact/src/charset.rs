@@ -761,7 +761,7 @@ impl<R: Read> Read for DecodingReader<R> {
 pub fn sniff_encoding(input: &[u8]) -> Result<Option<Encoding>, EdifactError> {
     match sniff(input, true, None)? {
         Sniff::Found { encoding, .. } => Ok(Some(encoding)),
-        Sniff::NoUnb | Sniff::Undecided => Ok(None),
+        Sniff::NoUnb | Sniff::Undecided(_) => Ok(None),
     }
 }
 
@@ -782,7 +782,41 @@ enum Sniff {
     /// The head seen so far does not say, and more input may follow. With a
     /// whole sniff window seen it is prologue (or `UNA` and whitespace) past the
     /// window's end, and any byte that is not whitespace is refused.
-    Undecided,
+    Undecided(Wait),
+}
+
+/// What an undecided sniff waits for, so that a head arriving in small reads is
+/// scanned once and not from its start for each read.
+#[derive(Clone, Copy)]
+enum Wait {
+    /// Any byte may decide.
+    Any,
+    /// Only prologue so far: a byte that is not whitespace.
+    NonBlank,
+    /// Inside S001: its end, or an input of `window_end` bytes.
+    S001End {
+        ssa: ServiceStringAdvice,
+        window_end: usize,
+    },
+}
+
+impl Wait {
+    /// Whether `new` bytes, which make the input `len` bytes long, leave the
+    /// sniff undecided.
+    fn continues(self, new: &[u8], len: usize) -> bool {
+        match self {
+            Wait::Any => false,
+            Wait::NonBlank => new
+                .iter()
+                .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')),
+            Wait::S001End { ssa, window_end } => {
+                len < window_end
+                    && !new
+                        .iter()
+                        .any(|&b| b == ssa.element_sep || b == ssa.segment_term)
+            }
+        }
+    }
 }
 
 /// [`sniff_encoding`] over `input`, which is the whole interchange when
@@ -793,21 +827,21 @@ fn sniff(
     complete: bool,
     chars: Option<ServiceStringAdvice>,
 ) -> Result<Sniff, EdifactError> {
-    let without_unb = || {
+    let without_unb = |wait| {
         if complete {
             Sniff::NoUnb
         } else {
-            Sniff::Undecided
+            Sniff::Undecided(wait)
         }
     };
     let (prologue, head) = crate::tokenizer::classify_head(input);
     let partial_mark = !input.is_empty() && b"\xEF\xBB\xBF".starts_with(input);
     if !complete && (partial_mark || matches!(head, crate::tokenizer::Head::TruncatedUna)) {
-        return Ok(Sniff::Undecided);
+        return Ok(Sniff::Undecided(Wait::Any));
     }
     if prologue > SNIFF_PROBE_BYTES {
         return if prologue == input.len() {
-            Ok(without_unb())
+            Ok(without_unb(Wait::NonBlank))
         } else {
             Err(sniff_window_exceeded(prologue))
         };
@@ -822,7 +856,7 @@ fn sniff(
         }
     }
     if pos == input.len() {
-        return Ok(without_unb());
+        return Ok(without_unb(Wait::NonBlank));
     }
     let window_end = prologue + SNIFF_PROBE_BYTES;
     if pos >= window_end {
@@ -841,7 +875,7 @@ fn sniff(
         return if cut {
             Err(sniff_window_exceeded(pos))
         } else {
-            Ok(without_unb())
+            Ok(without_unb(Wait::Any))
         };
     }
     let start = pos + 4;
@@ -852,7 +886,9 @@ fn sniff(
     {
         Some(i) => start + i,
         None if cut => return Err(sniff_window_exceeded(start)),
-        None if !complete => return Ok(Sniff::Undecided),
+        None if !complete => {
+            return Ok(Sniff::Undecided(Wait::S001End { ssa, window_end }));
+        }
         None => window.len(),
     };
     let s001 = std::str::from_utf8(&window[start..end])
@@ -941,17 +977,23 @@ pub(crate) fn decode_reader_with<R: Read>(
 ) -> Result<DecodingReader<HeadThenRest<R>>, EdifactError> {
     let mut head = vec![0u8; 2 * SNIFF_PROBE_BYTES];
     let mut filled = 0;
+    let mut wait = Wait::Any;
     // Stop as soon as the head says: a live source may send nothing more until
     // it is answered.
     let sniffed = loop {
         match reader.read(&mut head[filled..]) {
             Ok(0) => break sniff(&head[..filled], true, chars)?,
-            Ok(n) => filled += n,
+            Ok(n) => {
+                filled += n;
+                if filled < head.len() && wait.continues(&head[filled - n..filled], filled) {
+                    continue;
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e.into()),
         }
         match sniff(&head[..filled], false, chars)? {
-            Sniff::Undecided if filled < head.len() => {}
+            Sniff::Undecided(next) if filled < head.len() => wait = next,
             sniffed => break sniffed,
         }
     };
@@ -968,7 +1010,7 @@ pub(crate) fn decode_reader_with<R: Read>(
         // Nothing declares a repertoire; pass the bytes through.
         Sniff::NoUnb => {}
         // The head is checked; the guard takes over after it.
-        Sniff::Undecided => {
+        Sniff::Undecided(_) => {
             decoding.verbatim = seen;
             decoding.beyond_window = Some(seen);
         }

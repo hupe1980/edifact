@@ -32,40 +32,73 @@ fn prologue(head: &[u8]) -> usize {
     mark + blank
 }
 
-/// Whether `head` holds enough to tell the encoding: a complete `UNB` S001, or
-/// a start that is no `UNB`.
-fn is_decidable(head: &[u8]) -> bool {
+/// What a head too short to tell the encoding waits for, so that one arriving
+/// in small pieces is scanned once and not from its start for each piece.
+#[derive(Clone, Copy)]
+enum Wait {
+    /// Any byte may decide.
+    Any,
+    /// Only prologue so far: a byte that is not whitespace.
+    NonBlank,
+    /// Inside S001: one of the two bytes that end it.
+    Either(u8, u8),
+}
+
+impl Wait {
+    /// Whether `new` bytes, which make the head `len` bytes long, decide nothing.
+    fn continues(self, new: &[u8], len: usize) -> bool {
+        len < WINDOW
+            && match self {
+                Wait::Any => false,
+                Wait::NonBlank => new.iter().all(|&b| is_blank(b)),
+                Wait::Either(x, y) => !new.iter().any(|&b| b == x || b == y),
+            }
+    }
+}
+
+/// `None` when `head` holds enough to tell the encoding: a complete `UNB` S001,
+/// or a start that is no `UNB`.
+fn undecided(head: &[u8]) -> Option<Wait> {
     if head.len() >= WINDOW {
-        return true;
+        return None;
     }
     if head.len() < BOM.len() && BOM.starts_with(head) {
-        return false;
+        return Some(Wait::Any);
     }
     let mut rest = head.get(prologue(head)..).unwrap_or_default();
     let (mut element, mut terminator) = (b'+', b'\'');
+    if rest.is_empty() {
+        return Some(Wait::NonBlank);
+    }
     if rest.len() < 3 && b"UNA".starts_with(rest) {
-        return false;
+        return Some(Wait::Any);
     }
     if rest.starts_with(b"UNA") {
         let (Some(&e), Some(&t)) = (rest.get(4), rest.get(8)) else {
-            return false;
+            return Some(Wait::Any);
         };
         (element, terminator) = (e, t);
         rest = rest.get(9..).unwrap_or_default();
         rest = rest
             .get(rest.iter().take_while(|&&b| is_blank(b)).count()..)
             .unwrap_or_default();
+        if rest.is_empty() {
+            return Some(Wait::NonBlank);
+        }
     }
     let unb = [b'U', b'N', b'B', element];
     match rest.strip_prefix(&unb) {
-        Some(s001) => s001.iter().any(|&b| b == element || b == terminator),
-        None => !unb.starts_with(rest),
+        Some(s001) => {
+            let ended = s001.iter().any(|&b| b == element || b == terminator);
+            (!ended).then_some(Wait::Either(element, terminator))
+        }
+        None => unb.starts_with(rest).then_some(Wait::Any),
     }
 }
 
 enum State {
     /// The encoding is not known yet; the bytes so far.
-    Head(Vec<u8>),
+    Head(Vec<u8>, Wait),
     /// Whitespace past the sniff window: only more of it may follow.
     Blank,
     Verbatim,
@@ -86,7 +119,7 @@ impl Decoder {
     /// A decoder of what the `UNB` declares, or one that changes nothing.
     pub(crate) fn new(decode: bool) -> Self {
         let state = if decode {
-            State::Head(Vec::new())
+            State::Head(Vec::new(), Wait::Any)
         } else {
             State::Verbatim
         };
@@ -96,7 +129,7 @@ impl Decoder {
     /// Bytes held until the encoding is known.
     pub(crate) fn held(&self) -> usize {
         match &self.state {
-            State::Head(head) => head.len(),
+            State::Head(head, _) => head.len(),
             _ => 0,
         }
     }
@@ -117,17 +150,20 @@ impl Decoder {
                     Some(window_exceeded(start + at)),
                 ),
             },
-            State::Head(head) if head.is_empty() && is_decidable(bytes) => {
+            State::Head(head, _) if head.is_empty() && undecided(bytes).is_none() => {
                 self.settle(Cow::Borrowed(bytes))
             }
-            State::Head(head) => {
+            State::Head(head, wait) => {
                 head.extend_from_slice(bytes);
-                if is_decidable(head) {
-                    let head = std::mem::take(head);
-                    own(self.settle(Cow::Owned(head)))
-                } else {
-                    (Cow::Borrowed(&[]), None)
+                if wait.continues(bytes, head.len()) {
+                    return (Cow::Borrowed(&[]), None);
                 }
+                if let Some(next) = undecided(head) {
+                    *wait = next;
+                    return (Cow::Borrowed(&[]), None);
+                }
+                let head = std::mem::take(head);
+                own(self.settle(Cow::Owned(head)))
             }
         }
     }
@@ -135,7 +171,7 @@ impl Decoder {
     /// End the input: whatever was held back.
     pub(crate) fn finish(&mut self) -> Decoded<'static> {
         match &mut self.state {
-            State::Head(head) => {
+            State::Head(head, _) => {
                 let head = std::mem::take(head);
                 own(self.settle(Cow::Owned(head)))
             }

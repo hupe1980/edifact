@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import time
 from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
@@ -170,3 +171,22 @@ def test_a_live_source_is_not_held_back() -> None:
     source: Any = _Live(b"UNB+UNOC:3+M\xfcller+R+260101:0900+IC1'UNH+1")
     segments = edifact.iter_segments(source)
     assert next(segments)[1] == "Müller"
+
+
+@pytest.mark.parametrize(("before", "fill"), [(b"", b" "), (b"UNB+UNOC:3", b":")])
+def test_a_trickled_head_is_decoded_in_linear_time(before: bytes, fill: bytes) -> None:
+    """The head is not scanned again for every byte that arrives."""
+
+    def cost(size: int, times: int) -> float:
+        def run() -> float:
+            start = time.perf_counter()
+            for _ in range(times):
+                parser = edifact.FeedParser()
+                parser.feed(before)
+                for _ in range(size):
+                    parser.feed(fill)
+            return time.perf_counter() - start
+
+        return min(run() for _ in range(5))
+
+    assert cost(8000, 1) < 3 * cost(250, 32)
