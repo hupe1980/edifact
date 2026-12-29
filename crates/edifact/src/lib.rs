@@ -56,7 +56,7 @@
 //! - `diagnostics` (off by default): [`EdifactError`], [`ValidationIssue`] and
 //!   [`ValidationReport`] implement `miette::Diagnostic` (code, severity, help;
 //!   issues also carry labelled spans).
-//! - `serde` (off by default): `Serialize` / `Deserialize` for
+//! - `serde` (off by default): `Serialize` / `Deserialize` for [`guide::Guide`],
 //!   [`ValidationReport`], [`ValidationIssue`], and the envelope types.
 //! - `dtm` (off by default, no dependencies): [`dtm`], the UNCL 2379 codec for
 //!   `DTM` values — decode, format, compare, build and validate.
@@ -90,7 +90,7 @@
 //!   should discover them: from a leading `UNA` if there is one, otherwise the
 //!   §5.1 defaults with the repetition separator resolved from the syntax
 //!   version in `UNB` S001 DE 0002 — active as `*` for version 4, inactive for
-//!   versions 1–3, where `*` is ordinary data. Override both with
+//!   versions 1–3 and `X`, where `*` is ordinary data. Override both with
 //!   [`ReaderConfig::with_service_string_advice`] when parsing a fragment that
 //!   carries neither header.
 //! - When the repetition separator is active, repeating data elements are split
@@ -161,8 +161,8 @@
 //!
 //! # Async usage
 //!
-//! There is no native `async` API: parsing is CPU work over a buffer. Read with
-//! your runtime and parse synchronously; the
+//! Nothing here is `async`. Feed bytes to a [`FeedParser`] as they arrive, or
+//! read a small payload and parse it at once. The
 //! [async integration guide](https://hupe1980.github.io/edifact/docs/async-integration/)
 //! shows the patterns, including `spawn_blocking` for large files.
 //!
@@ -201,6 +201,7 @@ pub(crate) mod error;
 pub mod faults;
 pub mod feed;
 pub mod group;
+pub mod guide;
 pub(crate) mod header;
 /// Core zero-copy and owned EDIFACT data model types.
 pub(crate) mod model;
@@ -218,6 +219,10 @@ pub(crate) mod validator;
 pub(crate) mod writer;
 
 // ── typed serialization layer ─────────────────────────────────────────────────
+#[cfg(feature = "derive")]
+#[doc(hidden)]
+#[path = "derive_support.rs"]
+pub mod __derive;
 pub mod de;
 pub(crate) mod event;
 pub mod ser;
@@ -271,9 +276,9 @@ pub use writer::{
 
 /// User-facing deserialization API.
 pub use de::{
-    CompositeElement, EdifactCompositeDeserialize, EdifactDeserialize, EdifactSegmentTag,
-    MessageWindow, MessageWindows, OwnedMessageWindow, composite_element, contiguous_groups,
-    deserialize, deserialize_each, deserialize_each_from_reader,
+    CompositeElement, EdifactCompositeDeserialize, EdifactDeserialize, EdifactGroup,
+    EdifactSegmentTag, MessageWindow, MessageWindows, OwnedMessageWindow, composite_element,
+    contiguous_groups, deserialize, deserialize_each, deserialize_each_from_reader,
     deserialize_each_from_reader_with_config, deserialize_each_with_config, deserialize_messages,
     deserialize_messages_from_reader, deserialize_messages_from_reader_with_config,
     deserialize_messages_with_config, deserialize_str, find_segments_typed, message_windows,
@@ -286,7 +291,8 @@ pub use de::{
 pub use directory_validator::{
     ComponentRef, DirectoryValidator, DirectoryValidatorBuilder, ElementPath, ElementRef,
     LayoutAudit, LayoutFinding, LayoutSlot, OwnedComponentRef, OwnedElementRef, OwnedSegmentDef,
-    ParseReprError, Repr, ReprKind, SegmentDefinition, SegmentLayout, Status, audit_directory,
+    ParseReprError, ParseStatusError, Repr, ReprFault, ReprKind, SegmentDefinition, SegmentLayout,
+    Status, audit_directory,
 };
 #[cfg(feature = "derive")]
 #[cfg_attr(docsrs, doc(cfg(feature = "derive")))]
@@ -296,7 +302,7 @@ pub use edifact_derive::{
 pub use event::{EdifactEvent, EventEmitter, VecEmitter, WriterEmitter};
 pub use feed::FeedParser;
 pub use ser::{
-    DecimalFloat, EdifactCompositeSerialize, EdifactSerialize, emit_sparse_segment, to_bytes,
+    DecimalFloat, EdifactCompositeSerialize, EdifactSerialize, ParseDecimalError, to_bytes,
     to_edifact_string,
 };
 
@@ -321,24 +327,6 @@ pub struct FromBytesIter<'a> {
     last_end: usize,
     /// Count budgets with their running totals.
     budget: parser::Budget,
-}
-
-/// Iterator returned by [`from_reader`].
-///
-/// # Resource bounds
-///
-/// As [`from_reader`]: the [`ReaderConfig::default()`][ReaderConfig] limits
-/// apply. Memory is one segment plus an 8 KiB read buffer.
-pub struct FromReaderIter<R: Read> {
-    inner: parser::OwnedSegmentStream<std::io::BufReader<R>>,
-}
-
-impl<R: Read> Iterator for FromReaderIter<R> {
-    type Item = Result<OwnedSegment, EdifactError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next()
-    }
 }
 
 impl<'a> Iterator for FromBytesIter<'a> {
@@ -528,9 +516,11 @@ pub fn from_bytes_with_config(input: &[u8], config: parser::ReaderConfig) -> Fro
     // service characters: the input is broken either way, and silently parsing
     // past a nine-byte header nobody validated would be the worse answer.
     let discovered = tokenizer::ServiceStringAdvice::discover(input, config.max_segment_bytes);
-    let resolved = match (config.service_string_advice, discovered) {
+    let override_ssa = config.service_string_advice.map(|ssa| ssa.checked());
+    let resolved = match (&override_ssa, discovered) {
+        (Some(Err(_)), _) => Err(EdifactError::InvalidUna { offset: None }),
         (_, Err(error)) => Err(error),
-        (Some(override_ssa), Ok(_)) => Ok(override_ssa),
+        (Some(Ok(ssa)), Ok(_)) => Ok(*ssa),
         (None, Ok(ssa)) => Ok(ssa),
     };
     // Every consumed byte counts against `max_input_bytes`: the parser is given
@@ -552,6 +542,7 @@ pub fn from_bytes_with_config(input: &[u8], config: parser::ReaderConfig) -> Fro
         .as_ref()
         .map_or_else(|_| tokenizer::ServiceStringAdvice::default(), |ssa| *ssa);
     let (parser, pending_error) = match (truncated_at, resolved) {
+        (_, Err(error)) if matches!(override_ssa, Some(Err(_))) => (None, Some(error)),
         // The prologue is one unit: when it ends beyond the budget, that is
         // the first thing the reader runs into.
         (Some(max), _) if prologue_end > max => {
@@ -609,7 +600,7 @@ pub fn scan_recovering<'a>(
 
 /// Parse a reader into a lazy iterator of [`OwnedSegment`]s.
 ///
-/// Returns a [`FromReaderIter`] that parses and yields segments on demand,
+/// Returns a [`OwnedSegmentStream`] that parses and yields segments on demand,
 /// keeping memory bounded. `.collect::<Result<Vec<_>, _>>()` when you do want
 /// them all in memory.
 ///
@@ -629,10 +620,8 @@ pub fn scan_recovering<'a>(
 /// Apart from I/O failures, the items are exactly those [`from_bytes`] yields
 /// for the same bytes, whatever sizes the reader's reads return (asserted by
 /// the `parse_path_parity` tests and the `fuzz_parity_*` bolero targets).
-pub fn from_reader<R: Read>(reader: R) -> FromReaderIter<R> {
-    FromReaderIter {
-        inner: parser::from_reader_stream(reader),
-    }
+pub fn from_reader<R: Read>(reader: R) -> OwnedSegmentStream<std::io::BufReader<R>> {
+    from_bufread(std::io::BufReader::new(reader))
 }
 
 /// Parse a byte slice, decoding it from the repertoire its own `UNB` declares.
@@ -691,7 +680,7 @@ pub fn from_bytes_decoded_with_config(
     input: &[u8],
     config: ReaderConfig,
 ) -> Result<Vec<OwnedSegment>, EdifactError> {
-    let Ok(decoded) = charset::decode_for_parse(input) else {
+    let Ok(decoded) = charset::decode_for_parse(input, config.service_string_advice) else {
         // Report the decoding failure where a stream reaches it: after any
         // earlier fault or limit.
         return from_reader_decoded_with_config(input, config).collect();
@@ -773,7 +762,7 @@ pub struct DecodingSegmentStream<R: Read> {
     config: ReaderConfig,
 }
 
-type DecodedReader<R> = charset::DecodingReader<std::io::Chain<std::io::Cursor<Vec<u8>>, R>>;
+type DecodedReader<R> = charset::DecodingReader<charset::HeadThenRest<R>>;
 
 enum DecodingState<R: Read> {
     /// Nothing read yet; the repertoire is still unknown.
@@ -800,7 +789,7 @@ impl<R: Read> Iterator for DecodingSegmentStream<R> {
                     };
                     // The sniff happens here rather than at construction, which
                     // is what keeps the signature a plain `Iterator`.
-                    match charset::decode_reader(reader) {
+                    match charset::decode_reader_with(reader, self.config.service_string_advice) {
                         Ok(decoded) => {
                             self.state = DecodingState::Running(Box::new(
                                 parser::from_reader_with_config(decoded, self.config),
@@ -898,9 +887,8 @@ mod tests {
 ///
 /// A rename that breaks a guide breaks the build.
 ///
-/// Blocks that genuinely cannot run (they need a live socket, a real directory
-/// file, or a downstream crate) should be marked ```` ```rust,ignore ```` or
-/// ```` ```rust,no_run ```` in the guide itself.
+/// A block that cannot run (it needs a live socket, say) is `no_run`, never
+/// ignored: `docs_claims::every_example_in_the_docs_is_compiled`.
 #[cfg(doctest)]
 mod doc_guides {
     macro_rules! guide {
@@ -923,6 +911,11 @@ mod doc_guides {
         "../../../site/content/docs/segment-groups.md"
     );
     guide!(Validation, "../../../site/content/docs/validation.md");
+    #[cfg(feature = "serde")]
+    guide!(
+        ImplementationGuides,
+        "../../../site/content/docs/implementation-guides.md"
+    );
 
     // Guides whose examples use the derive macros.
     #[cfg(feature = "derive")]

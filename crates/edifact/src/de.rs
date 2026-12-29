@@ -29,6 +29,7 @@
 //! [`ReaderConfig::default()`][ReaderConfig]: 64 KiB per segment, 16 MiB per
 //! message, 256 MiB in total. See each function's `# Resource bounds`.
 
+use crate::group::{GroupDef, GroupInstance};
 use crate::{EdifactError, FromBytesIter, OwnedSegmentStream, ReaderConfig, Segment};
 use std::borrow::Cow;
 use std::io::{BufReader, Read};
@@ -108,6 +109,50 @@ pub trait EdifactSegmentTag {
     fn matches_segment(seg: &Segment<'_>) -> bool {
         seg.tag == Self::SEGMENT_TAG && Self::matches_qualifier(seg)
     }
+}
+
+/// A type for one segment group: its trigger segment and what follows it, in
+/// message order, nested groups included.
+///
+/// Derived with [`EdifactDeserialize`][macro@crate::EdifactDeserialize] and
+/// `#[edifact(group = "SG…")]` on the struct; a message or group struct holds
+/// it in a field marked `#[edifact(group)]`. A segment struct is no group:
+///
+/// ```compile_fail,E0277
+/// # use edifact::EdifactDeserialize;
+/// #[derive(EdifactDeserialize)]
+/// #[edifact(segment = "LIN")]
+/// struct Lin {
+///     number: String,
+/// }
+///
+/// #[derive(EdifactDeserialize)]
+/// struct Message {
+///     #[edifact(group)] // a plain `Vec<Lin>` collects every LIN
+///     lines: Vec<Lin>,
+/// }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a segment group",
+    note = "a segment group is a struct with `#[edifact(group = \"SG…\")]` whose first field is \
+            its trigger segment",
+    note = "for repeated segments use a plain `Vec<T>` field without `#[edifact(group)]`"
+)]
+pub trait EdifactGroup: Sized {
+    /// The definition of the group: its trigger and its places, occurring at
+    /// least `min` and, when given, at most `max` times.
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidGroupSchema`] for a definition that cannot hold.
+    fn group_def(min: u32, max: Option<u32>) -> Result<GroupDef, EdifactError>;
+
+    /// Read one instance of the group.
+    ///
+    /// # Errors
+    ///
+    /// A missing mandatory segment or group, or any error of the segments.
+    fn from_instance(instance: &GroupInstance<'_, '_, '_>) -> Result<Self, EdifactError>;
 }
 
 // ── blanket impl for Vec<T> ───────────────────────────────────────────────────
@@ -689,7 +734,7 @@ pub fn message_windows_with_config(
 /// without its `UNT` ends with `E036 max_message_bytes`.
 pub fn message_windows_from_reader<R: Read>(
     reader: R,
-) -> MessageWindows<'static, crate::FromReaderIter<R>> {
+) -> MessageWindows<'static, crate::OwnedSegmentStream<std::io::BufReader<R>>> {
     MessageWindows::new(crate::from_reader(reader))
 }
 

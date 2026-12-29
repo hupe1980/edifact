@@ -24,7 +24,7 @@ be answered with a pointer to the layer that owns them.
 
 | Version | Supported |
 |---|---|
-| 0.22.x | Yes |
+| 0.25.x | Yes |
 | Earlier, including every `edifact-rs` release | No |
 
 Before 1.0, only the latest minor version gets fixes; there are no

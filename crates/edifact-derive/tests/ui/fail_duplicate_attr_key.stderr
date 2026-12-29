@@ -1,5 +1,5 @@
 error: duplicate `segment`
-  --> tests/ui/fail_duplicate_attr_key.rs:12:28
-   |
-12 | #[edifact(segment = "BGM", segment = "RFF")]
-   |                            ^^^^^^^
+ --> tests/ui/fail_duplicate_attr_key.rs:5:28
+  |
+5 | #[edifact(segment = "BGM", segment = "RFF")]
+  |                            ^^^^^^^

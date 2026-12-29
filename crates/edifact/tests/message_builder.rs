@@ -148,3 +148,16 @@ fn an_invalid_service_string_advice_is_e007() {
         .unwrap_err();
     assert_eq!(err.stable_code(), "E007");
 }
+
+#[test]
+fn a_message_identifier_carries_every_component_of_s009() {
+    let id = MessageIdentifier::new("1", "ORDERS", "D", "96A", "UN")
+        .with_code_list_version("21")
+        .with_sub_function("SUB");
+    let mut message = MessageBuilder::new(id).expect("valid");
+    message.write_simple("BGM", &["220"]).expect("valid");
+    let message = message.finish().expect("valid");
+    let unh = &message[0];
+    assert_eq!(unh.component_str(1, 5), Some("21"));
+    assert_eq!(unh.component_str(1, 6), Some("SUB"));
+}

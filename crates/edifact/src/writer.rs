@@ -303,6 +303,12 @@ macro_rules! elements {
 pub struct Writer<W: Write> {
     inner: W,
     ssa: ServiceStringAdvice,
+    /// The service characters are the defaults and no `UNA` states them, so
+    /// the `UNB` syntax version decides whether `*` separates repetitions.
+    implied: bool,
+    /// Where the event emitter is in `UNB` S001: components of the first
+    /// element seen so far, `2` being DE 0002.
+    unb_version: u8,
     /// Running count of segments written.  `u64` to prevent silent overflow on
     /// pathological inputs (a `u32` would wrap after ~4 billion segments).
     segment_count: u64,
@@ -374,18 +380,17 @@ fn envelope_owned() -> EdifactError {
     }
 }
 
-/// Return the offset of the first byte in `hay` that must be release-escaped.
-///
-/// The escape set is the four splitting delimiters plus the repetition separator
-/// when the active UNA declares one.  A space at UNA position 7 is the
-/// conventional "not used" sentinel and is never escaped.
+/// Return the offset of the first byte in `hay` that is a service character in
+/// use, and so must be release-escaped.
 #[inline]
 fn find_escape(ssa: &ServiceStringAdvice, hay: &[u8]) -> Option<usize> {
-    let first = memchr::memchr3(ssa.element_sep, ssa.component_sep, ssa.release_char, hay);
-    let second = if ssa.repetition_sep == b' ' {
-        memchr::memchr(ssa.segment_term, hay)
-    } else {
-        memchr::memchr2(ssa.segment_term, ssa.repetition_sep, hay)
+    let first = match ssa.release_char {
+        Some(release) => memchr::memchr3(ssa.element_sep, ssa.component_sep, release, hay),
+        None => memchr::memchr2(ssa.element_sep, ssa.component_sep, hay),
+    };
+    let second = match ssa.repetition_sep {
+        Some(repetition) => memchr::memchr2(ssa.segment_term, repetition, hay),
+        None => memchr::memchr(ssa.segment_term, hay),
     };
     match (first, second) {
         (None, None) => None,
@@ -405,6 +410,8 @@ impl<W: Write> Writer<W> {
         Self {
             inner,
             ssa,
+            implied: ssa == ServiceStringAdvice::default(),
+            unb_version: 0,
             segment_count: 0,
             message_start_count: 0,
             open_tag: *b"   ",
@@ -469,6 +476,16 @@ impl<W: Write> Writer<W> {
                 })
             }
             _ => Ok(()),
+        }
+    }
+
+    /// Use the service characters a reader applies after a `UNB` with this
+    /// DE 0002: without a `UNA`, version 4 makes `*` a service character.
+    #[inline]
+    fn follow_unb(&mut self, tag: &str, version: Option<&str>) {
+        if self.implied && tag == "UNB" {
+            let version = version.and_then(SyntaxVersion::from_code);
+            self.ssa = ServiceStringAdvice::for_syntax_version(version);
         }
     }
 
@@ -585,10 +602,7 @@ impl<W: Write> Writer<W> {
         inner: W,
         ssa: ServiceStringAdvice,
     ) -> Result<Self, EdifactError> {
-        if !ssa.is_valid() {
-            return Err(EdifactError::InvalidUna { offset: None });
-        }
-        Ok(Self::from_parts(inner, ssa))
+        Ok(Self::from_parts(inner, ssa.checked()?))
     }
 
     /// Create a writer with custom delimiters and write a `UNA` segment first.
@@ -602,25 +616,14 @@ impl<W: Write> Writer<W> {
     /// a failed `UNA` write. No `Writer` exists yet then, so the sink is dropped
     /// with the error.
     pub fn with_una(mut inner: W, ssa: ServiceStringAdvice) -> Result<Self, EdifactError> {
-        // All five active service characters must be mutually distinct, non-whitespace,
-        // and within the ASCII range so they never bisect multi-byte UTF-8 sequences.
-        if !ssa.is_valid() {
-            return Err(EdifactError::InvalidUna { offset: None });
-        }
-        // UNA: component_sep, element_sep, decimal_mark, release_char, repetition_sep, segment_term
-        let una = [
-            b'U',
-            b'N',
-            b'A',
-            ssa.component_sep,
-            ssa.element_sep,
-            ssa.decimal_mark,
-            ssa.release_char,
-            ssa.repetition_sep,
-            ssa.segment_term,
-        ];
+        let ssa = ssa.checked()?;
+        let mut una = *b"UNA      ";
+        una[3..].copy_from_slice(&ssa.to_bytes());
         inner.write_all(&una)?;
-        Ok(Self::from_parts(inner, ssa))
+        Ok(Self {
+            implied: false,
+            ..Self::from_parts(inner, ssa)
+        })
     }
 
     /// Hold back a separator until a non-empty value follows it.
@@ -633,9 +636,7 @@ impl<W: Write> Writer<W> {
         let ssa = self.ssa;
         let droppable = |b: u8| {
             b == ssa.component_sep
-                || (separator == ssa.element_sep
-                    && ssa.is_repetition_active()
-                    && b == ssa.repetition_sep)
+                || (separator == ssa.element_sep && Some(b) == ssa.repetition_sep)
         };
         if separator != ssa.component_sep {
             while self.pending.last().is_some_and(|&b| droppable(b)) {
@@ -716,14 +717,16 @@ impl<W: Write> Writer<W> {
         check_repetition(&self.ssa, seg)?;
         let tag = seg.tag();
         self.check_segment_tag(tag, [seg.component_str(0, 0), seg.component_str(1, 0)])?;
+        self.follow_unb(tag, seg.component_str(0, 1));
 
         self.write_body(|w| {
             w.inner.write_all(tag.as_bytes())?;
             for element in &seg.elements {
                 w.sep(w.ssa.element_sep);
-                for (repetition, components) in element.repetitions().enumerate() {
-                    if repetition > 0 {
-                        w.sep(w.ssa.repetition_sep);
+                for (occurrence, components) in element.repetitions().enumerate() {
+                    if occurrence > 0 {
+                        // `check_repetition` refused a segment that repeats without one.
+                        w.sep(w.ssa.repetition_sep.unwrap_or(b' '));
                     }
                     for (i, (component, _)) in components.iter().enumerate() {
                         if i > 0 {
@@ -840,6 +843,13 @@ impl<W: Write> Writer<W> {
                     .map(AsRef::as_ref),
             ],
         )?;
+        self.follow_unb(
+            tag,
+            elements
+                .first()
+                .and_then(|e| e.as_ref().get(1))
+                .map(AsRef::as_ref),
+        );
         self.write_body(|w| {
             w.inner.write_all(tag.as_bytes())?;
             for element in elements {
@@ -909,6 +919,12 @@ impl<W: Write> Writer<W> {
                     .and_then(|e| e.components().first().copied()),
             ],
         )?;
+        self.follow_unb(
+            tag,
+            elements
+                .first()
+                .and_then(|e| e.components().get(1).copied()),
+        );
         self.write_body(|w| {
             w.inner.write_all(tag.as_bytes())?;
             for element in elements {
@@ -971,45 +987,6 @@ impl<W: Write> Writer<W> {
         self.ssa
     }
 
-    /// Escape a value string for inclusion in an EDIFACT segment.
-    ///
-    /// Any character in `value` that matches the active element separator,
-    /// component separator, release character, or segment terminator is escaped
-    /// by prefixing it with the release character (default `?`).
-    ///
-    /// Returns a borrowed `Cow::Borrowed(value)` when no escaping is needed,
-    /// avoiding an allocation on the fast path.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// let writer = edifact::Writer::new(std::io::sink());
-    /// // '+' must be escaped since it is the default element separator.
-    /// assert_eq!(writer.escape_value("price+tax"), "price?+tax");
-    /// ```
-    pub fn escape_value<'v>(&self, value: &'v str) -> Cow<'v, str> {
-        let bytes = value.as_bytes();
-        if find_escape(&self.ssa, bytes).is_none() {
-            return Cow::Borrowed(value);
-        }
-        // Built as a `String` from the start, so no fallible UTF-8 conversion
-        // (with an unreachable failure branch) is needed.  Every delimiter is
-        // single-byte ASCII (enforced by
-        // `ServiceStringAdvice::is_valid`), so each hit lands on a character
-        // boundary and both halves of the split are valid `&str`.
-        let release = self.ssa.release_char as char;
-        let mut out = String::with_capacity(value.len() + 4);
-        let mut last = 0;
-        while let Some(hit) = find_escape(&self.ssa, &bytes[last..]) {
-            let abs = last + hit;
-            out.push_str(&value[last..abs]);
-            out.push(release);
-            out.push(bytes[abs] as char);
-            last = abs + 1;
-        }
-        out.push_str(&value[last..]);
-        Cow::Owned(out)
-    }
     // ── event-emitter helpers ─────────────────────────────────────────────────
     //
     // One helper per event, so [`crate::WriterEmitter`] writes each event as it
@@ -1023,12 +1000,15 @@ impl<W: Write> Writer<W> {
         self.write_body(|w| w.inner.write_all(tag.as_bytes()).map_err(Into::into))?;
         // A valid tag is three ASCII bytes.
         self.open_tag.copy_from_slice(tag.as_bytes());
+        self.unb_version = 0;
         Ok(())
     }
 
     /// Write an element separator and the first component (`Element`).
     #[inline]
     pub(crate) fn emit_element(&mut self, value: &str) -> Result<(), EdifactError> {
+        // The first element opens S001; any later one is past DE 0002.
+        self.unb_version = if self.unb_version == 0 { 1 } else { 3 };
         self.write_body(|w| {
             w.sep(w.ssa.element_sep);
             w.value(value)
@@ -1038,6 +1018,11 @@ impl<W: Write> Writer<W> {
     /// Write a component separator and a component (`ComponentElement`).
     #[inline]
     pub(crate) fn emit_component(&mut self, value: &str) -> Result<(), EdifactError> {
+        if self.unb_version == 1 {
+            let tag = self.open_tag;
+            self.follow_unb(std::str::from_utf8(&tag).unwrap_or(""), Some(value));
+        }
+        self.unb_version = 3;
         self.write_body(|w| {
             w.sep(w.ssa.component_sep);
             w.value(value)
@@ -1046,16 +1031,13 @@ impl<W: Write> Writer<W> {
 
     /// Write a repetition separator and a component (`RepeatElement`), or
     /// refuse when no repetition separator is declared.
-    ///
-    /// Emitting the space sentinel would produce output that reads back as a
-    /// single occurrence whose value contains a space — corrupt, and quietly so.
     #[inline]
     pub(crate) fn emit_repetition(&mut self, value: &str) -> Result<(), EdifactError> {
-        if !self.ssa.is_repetition_active() {
+        let Some(repetition) = self.ssa.repetition_sep else {
             return Err(EdifactError::RepetitionSeparatorNotDeclared);
-        }
+        };
         self.write_body(|w| {
-            w.sep(w.ssa.repetition_sep);
+            w.sep(repetition);
             w.value(value)
         })
     }
@@ -1086,7 +1068,12 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    /// Write a value, escaping any delimiter characters.
+    /// Write a value, escaping any service character in use.
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::ReleaseCharacterNotDeclared`] for a value that needs
+    /// escaping when no release character is declared.
     fn write_escaped(&mut self, value: &str) -> Result<(), EdifactError> {
         let release = self.ssa.release_char;
         let bytes = value.as_bytes();
@@ -1097,6 +1084,9 @@ impl<W: Write> Writer<W> {
                 break;
             };
             let abs = pos + hit;
+            let release = release.ok_or(EdifactError::ReleaseCharacterNotDeclared {
+                character: char::from(bytes[abs]),
+            })?;
             if abs > last {
                 self.write_text(&value[last..abs])?;
             }
@@ -1170,7 +1160,7 @@ impl<W: Write> Writer<W> {
         }
         // A `UNA` declares the repetition separator in version 4 and `X` only.
         if !matches!(header.syntax_version, SyntaxVersion::V4 | SyntaxVersion::X)
-            && self.ssa.is_repetition_active()
+            && self.ssa.repetition_sep.is_some()
         {
             return Err(EdifactError::InvalidUna { offset: None });
         }
@@ -1200,7 +1190,7 @@ impl<W: Write> Writer<W> {
     ///
     /// Refused before the first byte, the writer staying usable:
     /// [`EdifactError::InvalidEventSequence`] when no interchange is open or a
-    /// message is still open, [`EdifactError::EmptyInterchange`] for no message,
+    /// message or group is still open, [`EdifactError::EmptyInterchange`] for no message,
     /// [`EdifactError::GroupsAndMessagesMixed`] when grouped and ungrouped
     /// messages were written, [`EdifactError::DataElementTooLong`] when the
     /// count exceeds DE 0036 for the version. A poisoned writer returns
@@ -1215,6 +1205,11 @@ impl<W: Write> Writer<W> {
         if open.in_message {
             return Err(EdifactError::InvalidEventSequence {
                 message: "end_interchange inside a message; write its UNT first",
+            });
+        }
+        if open.in_group {
+            return Err(EdifactError::InvalidEventSequence {
+                message: "end_interchange inside a group; write its UNE first",
             });
         }
         let count = if open.groups > 0 {
@@ -1292,6 +1287,7 @@ impl<W: Write> Writer<W> {
         Ok(MessageWriter {
             writer: self,
             message_ref: id.message_ref.to_owned(),
+            message_type: id.message_type.to_owned(),
             unh_count,
             done: false,
         })
@@ -1308,17 +1304,33 @@ fn unh_elements<'a>(id: &MessageIdentifier<'a>) -> [Vec<&'a str>; 2] {
             id.release,
             id.controlling_agency,
             id.association_code,
+            id.code_list_version,
+            id.sub_function,
         ],
     ]
+}
+
+/// Refuse an envelope segment inside a message.
+fn check_body_tag(tag: &str, message_type: &str) -> Result<(), EdifactError> {
+    if is_envelope_tag(tag) {
+        return Err(EdifactError::InvalidSegmentForMessage {
+            tag: tag.to_owned(),
+            message_type: message_type.to_owned(),
+            span: crate::model::Span::default(),
+        });
+    }
+    Ok(())
+}
+
+/// Whether `tag` belongs to the envelope and never to a message body.
+fn is_envelope_tag(tag: &str) -> bool {
+    matches!(tag, "UNA" | "UNB" | "UNZ" | "UNG" | "UNE" | "UNH" | "UNT")
 }
 
 /// Refuse a repeating element when `ssa` declares no repetition separator.
 #[inline]
 fn check_repetition(ssa: &ServiceStringAdvice, seg: &Segment<'_>) -> Result<(), EdifactError> {
-    // The sentinel at UNA position 7 is a space.  Emitting it as a separator
-    // would produce output that reads back as a single occurrence whose value
-    // contains a space — corrupt, and quietly so.
-    if !ssa.is_repetition_active() && seg.elements.iter().any(|e| !e.repeats.is_empty()) {
+    if ssa.repetition_sep.is_none() && seg.elements.iter().any(|e| !e.repeats.is_empty()) {
         return Err(EdifactError::RepetitionSeparatorNotDeclared);
     }
     Ok(())
@@ -1373,13 +1385,7 @@ fn checked_encode_message<'t>(
     ssa: &ServiceStringAdvice,
 ) -> Result<Cow<'t, [u8]>, EdifactError> {
     let charset = encoding.charset();
-    let service = [
-        ssa.component_sep,
-        ssa.element_sep,
-        ssa.release_char,
-        ssa.segment_term,
-        ssa.repetition_sep,
-    ];
+    let service = ssa.to_bytes();
     let syntax = |c: char| u8::try_from(c).is_ok_and(|b| service.contains(&b));
     if let Some((offset, character)) = text
         .char_indices()
@@ -1461,6 +1467,7 @@ pub(crate) fn canonical(mut seg: OwnedSegment) -> OwnedSegment {
 pub struct MessageWriter<'w, W: Write> {
     writer: &'w mut Writer<W>,
     message_ref: String,
+    message_type: String,
     /// Absolute segment count immediately after `UNH` was written.
     unh_count: u64,
     /// Set by `finish()` before it writes `UNT`, so no path writes it twice
@@ -1475,12 +1482,14 @@ impl<W: Write> MessageWriter<'_, W> {
     ///
     /// # Errors
     ///
-    /// Returns [`EdifactError`] if the underlying writer fails.
+    /// [`EdifactError::InvalidSegmentForMessage`] for an envelope segment, and
+    /// the errors of the method it delegates to.
     pub fn write_simple<S: AsRef<str>>(
         &mut self,
         tag: &str,
         elements: &[S],
     ) -> Result<(), EdifactError> {
+        check_body_tag(tag, &self.message_type)?;
         self.writer.write_simple(tag, elements)
     }
 
@@ -1490,12 +1499,14 @@ impl<W: Write> MessageWriter<'_, W> {
     ///
     /// # Errors
     ///
-    /// Returns [`EdifactError`] if the underlying writer fails.
+    /// [`EdifactError::InvalidSegmentForMessage`] for an envelope segment, and
+    /// the errors of the method it delegates to.
     pub fn write_composites<E, S>(&mut self, tag: &str, elements: &[E]) -> Result<(), EdifactError>
     where
         E: AsRef<[S]>,
         S: AsRef<str>,
     {
+        check_body_tag(tag, &self.message_type)?;
         self.writer.write_composites(tag, elements)
     }
 
@@ -1505,12 +1516,14 @@ impl<W: Write> MessageWriter<'_, W> {
     ///
     /// # Errors
     ///
-    /// Returns [`EdifactError`] if the underlying writer fails.
+    /// [`EdifactError::InvalidSegmentForMessage`] for an envelope segment, and
+    /// the errors of the method it delegates to.
     pub fn write_elements(
         &mut self,
         tag: &str,
         elements: &[DataElement<'_>],
     ) -> Result<(), EdifactError> {
+        check_body_tag(tag, &self.message_type)?;
         self.writer.write_elements(tag, elements)
     }
 
@@ -1520,8 +1533,10 @@ impl<W: Write> MessageWriter<'_, W> {
     ///
     /// # Errors
     ///
-    /// Returns [`EdifactError`] if the underlying writer fails.
+    /// [`EdifactError::InvalidSegmentForMessage`] for an envelope segment, and
+    /// the errors of the method it delegates to.
     pub fn write_segment(&mut self, seg: &Segment<'_>) -> Result<(), EdifactError> {
+        check_body_tag(seg.tag(), &self.message_type)?;
         self.writer.write_segment(seg)
     }
 
@@ -1631,10 +1646,7 @@ impl MessageBuilder {
         mut self,
         ssa: ServiceStringAdvice,
     ) -> Result<Self, EdifactError> {
-        if !ssa.is_valid() {
-            return Err(EdifactError::InvalidUna { offset: None });
-        }
-        self.ssa = ssa;
+        self.ssa = ssa.checked()?;
         Ok(self)
     }
 
@@ -1642,6 +1654,8 @@ impl MessageBuilder {
     fn push(&mut self, segment: OwnedSegment) -> Result<(), EdifactError> {
         check_repetition(&self.ssa, &segment)?;
         check_tag(segment.tag())?;
+        let message_type = self.segments[0].component_str(1, 0).unwrap_or("");
+        check_body_tag(segment.tag(), message_type)?;
         check_repertoire(self.charset, &segment)?;
         self.segments.push(canonical(segment));
         Ok(())
@@ -1920,12 +1934,12 @@ fn check_text_bounds(
 }
 
 /// Refuse `segments` unless they are exactly one message with a body,
-/// consistent `UNT`, valid `UNH`/`UNT` for `version` and a reference not in
+/// consistent `UNT`, valid `UNH`/`UNT` for `version` and an identity not in
 /// `references`, which then gains it.
 pub(crate) fn check_one_message(
     segments: &[Segment<'_>],
     version: SyntaxVersion,
-    references: &mut HashSet<String>,
+    references: &mut HashSet<[String; 8]>,
 ) -> Result<(), EdifactError> {
     let missing = |tag: &str, position: &str| EdifactError::MissingSegment {
         tag: tag.to_owned(),
@@ -1942,7 +1956,7 @@ pub(crate) fn check_one_message(
     for (index, seg) in segments.iter().enumerate().skip(1) {
         let tag = seg.tag();
         let trailer = index == last && tag == "UNT";
-        if !trailer && matches!(tag, "UNA" | "UNB" | "UNZ" | "UNG" | "UNE" | "UNH" | "UNT") {
+        if !trailer && is_envelope_tag(tag) {
             return Err(EdifactError::InvalidSegmentForMessage {
                 tag: tag.to_owned(),
                 message_type,
@@ -1989,7 +2003,7 @@ pub(crate) fn check_one_message(
             span: unt.span,
         });
     }
-    if !references.insert(message_ref.clone()) {
+    if !references.insert(crate::envelope::message_key(unh).map(str::to_owned)) {
         return Err(EdifactError::DuplicateReference {
             tag: "UNH".to_owned(),
             reference: message_ref,
@@ -2027,8 +2041,8 @@ mod tests {
             component_sep: b'|',
             element_sep: b'!',
             decimal_mark: b',',
-            release_char: b'#',
-            repetition_sep: b'*',
+            release_char: Some(b'#'),
+            repetition_sep: Some(b'*'),
             segment_term: b'~',
         }
     }
@@ -2104,7 +2118,7 @@ mod tests {
             let mut w = Writer::with_una(
                 &mut buf,
                 ServiceStringAdvice {
-                    repetition_sep: b'*',
+                    repetition_sep: Some(b'*'),
                     ..ServiceStringAdvice::default()
                 },
             )
@@ -2116,10 +2130,18 @@ mod tests {
     }
 
     #[test]
-    fn repetition_separator_sentinel_is_not_escaped() {
-        // Space at UNA position 7 means "not used" and must never be escaped.
-        let w = Writer::new(std::io::sink());
-        assert_eq!(w.escape_value("a b"), "a b");
+    fn without_a_release_character_a_value_that_needs_one_is_refused() {
+        let ssa = ServiceStringAdvice {
+            release_char: None,
+            ..ServiceStringAdvice::default()
+        };
+        let mut w = Writer::with_una(Vec::new(), ssa).unwrap();
+        w.write_simple("FTX", &["really?", "a b*c"]).unwrap();
+        assert!(matches!(
+            w.write_simple("FTX", &["a+b"]),
+            Err(EdifactError::ReleaseCharacterNotDeclared { character: '+' })
+        ));
+        assert_eq!(w.into_inner(), b"UNA:+.  'FTX+really?+a b*c'FTX+");
     }
 
     #[test]
@@ -2325,16 +2347,6 @@ mod tests {
     }
 
     #[test]
-    fn escape_value_handles_multi_byte_text() {
-        // Escaping splits around delimiters; non-ASCII text on either side must
-        // stay intact.
-        let w = Writer::new(std::io::sink());
-        assert_eq!(w.escape_value("Grüße+Köln"), "Grüße?+Köln");
-        assert_eq!(w.escape_value("Grüße"), "Grüße");
-        assert!(matches!(w.escape_value("plain"), Cow::Borrowed("plain")));
-    }
-
-    #[test]
     fn write_and_parse_simple_segment() {
         let segs: Vec<Segment<'static>> = vec![Segment::new(
             "BGM",
@@ -2458,9 +2470,9 @@ mod tests {
         let ssa = ServiceStringAdvice {
             component_sep: b'|',
             element_sep: b'!',
-            release_char: b'?',
+            release_char: Some(b'?'),
             decimal_mark: b',',
-            repetition_sep: b'*',
+            repetition_sep: Some(b'*'),
             segment_term: b'~',
         };
 
@@ -2614,6 +2626,110 @@ mod tests {
         w.set_message_count(999_999);
         w.end_interchange().unwrap();
         assert!(w.inner.ends_with(b"UNZ+999999+IC1'"));
+    }
+
+    /// Without a `UNA`, a version 4 `UNB` makes `*` a service character for the
+    /// reader, so every way to write that `UNB` makes the writer release it.
+    #[test]
+    fn a_version_4_unb_without_a_una_releases_the_asterisk() {
+        const UNB: &str = "UNB+UNOC:4+S+R+20260802:0915+REF001'";
+        let written = |write_unb: &dyn Fn(&mut Writer<Vec<u8>>)| {
+            let mut w = Writer::new(Vec::new());
+            write_unb(&mut w);
+            w.write_simple("FTX", &["A*B"]).unwrap();
+            String::from_utf8(w.into_inner()).unwrap()
+        };
+        let segment = || {
+            crate::from_bytes(UNB.as_bytes())
+                .next()
+                .unwrap()
+                .unwrap()
+                .into_owned()
+        };
+        let composites: [&[&str]; 5] = [
+            &["UNOC", "4"],
+            &["S"],
+            &["R"],
+            &["20260802", "0915"],
+            &["REF001"],
+        ];
+        let elements = composites.map(DataElement::Composite);
+        for text in [
+            written(&|w| {
+                w.begin_interchange(&header("UNOC", "4", "S", "R", "20260802", "0915", "REF001"))
+                    .unwrap();
+            }),
+            written(&|w| w.write_segment(&segment()).unwrap()),
+            written(&|w| w.write_composites("UNB", &composites).unwrap()),
+            written(&|w| w.write_elements("UNB", &elements).unwrap()),
+            written(&|w| {
+                w.emit_tag("UNB").unwrap();
+                for composite in composites {
+                    w.emit_element(composite[0]).unwrap();
+                    for component in &composite[1..] {
+                        w.emit_component(component).unwrap();
+                    }
+                }
+                w.emit_segment_end().unwrap();
+            }),
+        ] {
+            assert_eq!(text, format!("{UNB}FTX+A?*B'"));
+        }
+        // Stated by a UNA, `*` is data in version 4 too.
+        let mut w = Writer::with_una(Vec::new(), ServiceStringAdvice::default()).unwrap();
+        w.write_segment(&segment()).unwrap();
+        w.write_simple("FTX", &["A*B"]).unwrap();
+        assert!(w.into_inner().ends_with(b"FTX+A*B'"));
+    }
+
+    #[test]
+    fn an_open_group_is_not_closed_by_end_interchange() {
+        let mut w = Writer::new(Vec::new());
+        w.begin_interchange(&v3()).unwrap();
+        w.write_composites(
+            "UNG",
+            &[
+                &["ORDERS"][..],
+                &["A"],
+                &["B"],
+                &["260802", "0915"],
+                &["1"],
+                &["UN"],
+                &["D", "96A"],
+            ],
+        )
+        .unwrap();
+        let mut m = w
+            .begin_message(MessageIdentifier::new("1", "ORDERS", "D", "96A", "UN"))
+            .unwrap();
+        m.write_simple("BGM", &["220"]).unwrap();
+        m.finish().unwrap();
+        assert!(matches!(
+            w.end_interchange(),
+            Err(EdifactError::InvalidEventSequence { .. })
+        ));
+        w.write_simple("UNE", &["1", "1"]).unwrap();
+        w.end_interchange().unwrap();
+    }
+
+    #[test]
+    fn a_message_body_takes_no_envelope_segment() {
+        let id = || MessageIdentifier::new("1", "ORDERS", "D", "96A", "UN");
+        let mut w = Writer::new(Vec::new());
+        let mut open = w.begin_message(id()).unwrap();
+        let mut built = MessageBuilder::new(id()).unwrap();
+        for tag in ["UNA", "UNB", "UNZ", "UNG", "UNE", "UNH", "UNT"] {
+            for error in [
+                open.write_simple(tag, &["1"]).unwrap_err(),
+                built.write_simple(tag, &["1"]).unwrap_err(),
+            ] {
+                assert_eq!(error.stable_code(), "E011", "{tag}: {error}");
+            }
+        }
+        open.write_simple("UNS", &["S"]).unwrap();
+        built.write_simple("UNS", &["S"]).unwrap();
+        open.finish().unwrap();
+        assert_eq!(built.finish().unwrap().len(), 3);
     }
 
     #[test]

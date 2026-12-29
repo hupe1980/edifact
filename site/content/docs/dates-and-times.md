@@ -1,7 +1,10 @@
 +++
 title = "Dates and times"
-description = "Decode, compare, build and validate EDIFACT DTM values by their UNCL 2379 format code, with optional conversions to the time crate."
+description = "Decode, compare, build and validate EDIFACT DTM values by UNCL 2379 format code (102, 203, 303, 719, …), with time crate conversions."
 weight = 45
+
+[extra]
+seo_title = "EDIFACT DTM dates: format codes 102, 203, 303"
 +++
 
 A `DTM` segment carries C507: a qualifier (DE 2005), a value (DE 2380) and a
@@ -14,8 +17,6 @@ compares values across formats.
 cargo add edifact --features dtm        # codec, no dependencies
 cargo add edifact --features dtm-time   # plus conversions to `time` 0.3
 ```
-
----
 
 ## Decoding
 

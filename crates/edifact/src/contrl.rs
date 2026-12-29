@@ -17,7 +17,7 @@
 //!    [`Contrl::from_report`].
 //!
 //! If the subject interchange requested an acknowledgement (`UNB` DE 0031 —
-//! [`InterchangeEnvelope::ack_requested`](crate::InterchangeEnvelope::ack_requested)), the second message is mandatory.
+//! [`acknowledgement_requested`](crate::InterchangeHeader::acknowledgement_requested)), the second message is mandatory.
 //!
 //! # Reporting levels
 //!
@@ -83,7 +83,7 @@ pub(crate) use location::{Anchor, Detail, Target, anchor_for_code, detail_of, pl
 use crate::envelope::ValidatedInterchange;
 use crate::model::{Element, OwnedElement, OwnedSegment, Segment};
 use crate::recover::{GroupIdentity, InterchangeAddress, MessageIdentity, RecoveredInterchange};
-use crate::report::{ValidationIssue, ValidationReport};
+use crate::report::{FindingKind, ValidationIssue, ValidationReport};
 use crate::{EdifactError, Writer};
 
 // ── action codes (DE 0083) ────────────────────────────────────────────────────
@@ -401,7 +401,7 @@ impl SyntaxError {
             | Self::NotActualRecipient
             | Self::InvalidAsServiceCharacter
             | Self::UnknownSender
-            | Self::CharacterSetNotSupported => matches!(l_of(level), L::Interchange),
+            | Self::CharacterSetNotSupported => matches!(level, L::Interchange),
             // Everywhere.
             Self::InvalidValue
             | Self::Missing
@@ -411,44 +411,42 @@ impl SyntaxError {
             | Self::Unspecified
             | Self::InvalidCharacters => true,
             // Not at the data-element level.
-            Self::NoAgreement | Self::TestIndicatorNotSupported => matches!(
-                l_of(level),
-                L::Interchange | L::Group | L::Message | L::Segment
-            ),
+            Self::NoAgreement | Self::TestIndicatorNotSupported => {
+                matches!(level, L::Interchange | L::Group | L::Message | L::Segment)
+            }
             Self::InvalidServiceCharacters => true,
-            Self::TooOld => matches!(l_of(level), L::Interchange | L::Group),
+            Self::TooOld => matches!(level, L::Interchange | L::Group),
             Self::DuplicateDetected
             | Self::ReferencesDoNotMatch
             | Self::ControlCountMismatch
             | Self::GroupsAndMessagesMixed => {
-                matches!(l_of(level), L::Interchange | L::Group | L::Message)
+                matches!(level, L::Interchange | L::Group | L::Message)
             }
             Self::LowerLevelEmpty | Self::InvalidOccurrenceOutsideMessage => {
-                matches!(l_of(level), L::Interchange | L::Group)
+                matches!(level, L::Interchange | L::Group)
             }
             Self::TooManyRepetitions => {
-                matches!(l_of(level), L::Message | L::Segment | L::DataElement)
+                matches!(level, L::Message | L::Segment | L::DataElement)
             }
-            Self::TooManyGroupRepetitions => matches!(l_of(level), L::Segment),
+            Self::TooManyGroupRepetitions => matches!(level, L::Segment),
             Self::InvalidCharacterType | Self::DataElementTooLong | Self::DataElementTooShort => {
                 matches!(
-                    l_of(level),
+                    level,
                     L::Interchange | L::Group | L::Message | L::DataElement
                 )
             }
-            Self::TrailingSeparator => matches!(
-                l_of(level),
-                L::Interchange | L::Group | L::Message | L::Segment
-            ),
-            Self::EnvelopeFunctionalityNotSupported => matches!(l_of(level), L::Group | L::Message),
+            Self::TrailingSeparator => {
+                matches!(level, L::Interchange | L::Group | L::Message | L::Segment)
+            }
+            Self::EnvelopeFunctionalityNotSupported => matches!(level, L::Group | L::Message),
             // One numeric value.
             Self::InvalidDecimalNotation | Self::MissingDigitBeforeDecimalMark => {
-                matches!(l_of(level), L::DataElement)
+                matches!(level, L::DataElement)
             }
             // ISO 9735-1 §11.2–11.4: dependency notes relate segments and
             // groups, data elements, and components.
             Self::DependencyConditionViolated => {
-                matches!(l_of(level), L::Message | L::Segment | L::DataElement)
+                matches!(level, L::Message | L::Segment | L::DataElement)
             }
         }
     }
@@ -525,7 +523,7 @@ impl SyntaxError {
             E::TooManyGroupOccurrences { .. } => Self::TooManyGroupRepetitions,
             // A segment the group schema has no place for is a segment that is
             // not supported in this position, as `E011` is for a directory.
-            E::SegmentNotPlaced { .. } => Self::NotSupportedHere,
+            E::SegmentNotPlaced { .. } | E::NotUsed { .. } => Self::NotSupportedHere,
             E::TrailingSeparator { .. } => Self::TrailingSeparator,
             E::GroupsAndMessagesMixed { .. } => Self::GroupsAndMessagesMixed,
             E::InsignificantCharacters { .. } => Self::InvalidValue,
@@ -540,8 +538,10 @@ impl SyntaxError {
     ///
     /// Works for issues raised by *any* validator, including third-party ones,
     /// because it reads [`ValidationIssue::error_code`] rather than needing the
-    /// original [`EdifactError`]. An issue with no stable code — a profile rule
-    /// finding, for example — is `18` (unspecified), which is what the annex
+    /// original [`EdifactError`]. An issue without a stable code, such as a
+    /// profile rule finding, is mapped by its [`kind`](ValidationIssue::kind):
+    /// something missing, a wrong code or representation, something not
+    /// permitted. Anything else is `18` (unspecified), which is what the annex
     /// provides for a fault it does not name.
     #[must_use]
     pub fn for_issue(issue: &ValidationIssue) -> Self {
@@ -551,7 +551,7 @@ impl SyntaxError {
             Some("E032") => Self::DuplicateDetected,
             Some("E008" | "E015" | "E021" | "E046") => Self::Missing,
             Some("E014" | "E027" | "E045" | "E060") => Self::InvalidValue,
-            Some("E011" | "E017" | "E057" | "E068") => Self::NotSupportedHere,
+            Some("E011" | "E017" | "E057" | "E068" | "E074") => Self::NotSupportedHere,
             Some("E012" | "E013") => Self::TooManyConstituents,
             Some("E031" | "E039") => Self::CharacterSetNotSupported,
             Some("E003" | "E038") => Self::InvalidCharacters,
@@ -568,20 +568,15 @@ impl SyntaxError {
             Some("E052") => Self::GroupsAndMessagesMixed,
             Some("E053") => Self::InvalidValue,
             Some("E006" | "E028" | "E058") => Self::InvalidOccurrenceOutsideMessage,
+            None => match issue.kind {
+                Some(FindingKind::Missing) => Self::Missing,
+                Some(FindingKind::Code | FindingKind::Representation) => Self::InvalidValue,
+                Some(FindingKind::NotPermitted) => Self::NotSupportedHere,
+                _ => Self::Unspecified,
+            },
             _ => Self::Unspecified,
         }
     }
-}
-
-/// Identity helper that keeps [`SyntaxError::permitted_at`] usable in `const`.
-///
-/// `match` on a `#[non_exhaustive]` enum from inside its own crate is fine; this
-/// exists only so the arms below read as `L::Interchange` rather than repeating
-/// the full path, without tripping the `const fn` restriction on `use` inside a
-/// match guard.
-#[inline]
-const fn l_of(level: ReportingLevel) -> ReportingLevel {
-    level
 }
 
 impl std::fmt::Display for SyntaxError {
@@ -992,6 +987,17 @@ impl Finding {
         (
             self.message_index().unwrap_or(usize::MAX),
             self.location.group().unwrap_or(usize::MAX),
+        )
+    }
+
+    /// Order within one key: the segment, the segment's own fault before those
+    /// of its data elements, then the data element.
+    fn place_in_message(&self) -> (Option<u32>, bool, Option<u32>, Option<u32>) {
+        (
+            self.location.segment_position(),
+            self.level() == ReportingLevel::DataElement,
+            self.location.element_position(),
+            self.location.component_position(),
         )
     }
 
@@ -1710,10 +1716,10 @@ impl Contrl {
             self.action = Action::Rejected;
             return;
         }
-        // Sorted by (message, group), stable: each message's and each group's
-        // findings are one contiguous run in their original order, so every
-        // lookup below is a binary search, not a scan (linear assembly).
-        lower.sort_by_key(Finding::key);
+        // Each message's and each group's findings are one contiguous run, so
+        // every lookup below is a binary search. Inside a message they are in
+        // segment order: one `UCS` per segment, in the order of the subject.
+        lower.sort_by_key(|f| (f.key(), f.place_in_message()));
         self.findings = lower;
 
         let whole = options.rejection == RejectionScope::Interchange || unattributed;
@@ -1968,8 +1974,8 @@ impl Contrl {
         let address = &self.address;
         let mut uci = vec![
             OwnedElement::of(&[address.control_ref().to_owned()]),
-            party(address.sender_id(), address.sender_qualifier()),
-            party(address.recipient_id(), address.recipient_qualifier()),
+            party(&address.sender()).into_owned(),
+            party(&address.recipient()).into_owned(),
             OwnedElement::of(&[self.action.code()]),
         ];
         if let Some(error) = &self.interchange_error {
@@ -1984,8 +1990,8 @@ impl Contrl {
         for group in &self.groups {
             let mut ucf = vec![
                 OwnedElement::of(&[group.name.group_ref().to_owned()]),
-                party(group.name.sender_id(), group.name.sender_qualifier()),
-                party(group.name.recipient_id(), group.name.recipient_qualifier()),
+                party(&[group.name.sender_id(), group.name.sender_qualifier()]).into_owned(),
+                party(&[group.name.recipient_id(), group.name.recipient_qualifier()]).into_owned(),
                 OwnedElement::of(&[group.action.code()]),
             ];
             if let Some(error) = &group.error {
@@ -2008,16 +2014,23 @@ impl Contrl {
     /// Emit one `UCM` and the `UCS`/`UCD` pairs beneath it.
     fn message_report(&self, report: &MessageReport) -> Vec<OwnedSegment> {
         let name = &report.name;
-        // ISO 9735-4 identifies the message by copying DE 0062 and S009 —
-        // including DE 0057 when the subject carries one.
+        // ISO 9735-4 identifies the message by copying DE 0062 and all of S009.
         let mut s009 = vec![
             name.message_type().to_owned(),
             name.version().to_owned(),
             name.release().to_owned(),
             name.controlling_agency().to_owned(),
         ];
-        if !name.association_code().is_empty() {
-            s009.push(name.association_code().to_owned());
+        s009.extend(
+            [
+                name.association_code(),
+                name.code_list_version(),
+                name.sub_function(),
+            ]
+            .map(str::to_owned),
+        );
+        while s009.last().is_some_and(String::is_empty) {
+            s009.pop();
         }
         let mut ucm = vec![
             OwnedElement::of(&[name.message_ref().to_owned()]),
@@ -2038,7 +2051,7 @@ impl Contrl {
     /// [`message_report`][Self::message_report] has already placed them.
     fn segment_reports(&self, message_index: usize) -> Vec<OwnedSegment> {
         let mut out = Vec::new();
-        let mut reported_positions: Vec<u32> = Vec::new();
+        let mut reported: Option<u32> = None;
 
         for finding in self.findings_of(message_index) {
             let level = finding.level();
@@ -2049,8 +2062,8 @@ impl Contrl {
             // §5.3.3: no more than one reporting level per referenced level, so a
             // second finding on the same segment extends it with a UCD rather
             // than opening a second UCS for it.
-            if !reported_positions.contains(&position) {
-                reported_positions.push(position);
+            if reported != Some(position) {
+                reported = Some(position);
                 let position_text = position.to_string();
                 let mut ucs = vec![OwnedElement::of(&[position_text])];
                 // The UCS states the code only when the segment itself is the
@@ -2157,8 +2170,9 @@ impl Contrl {
     }
 
     /// The reply's `UNB`, typed and validated: it goes back the way it came,
-    /// so the subject's recipient sends it, and each party keeps its
-    /// identification code qualifier (S002/S003 DE 0007).
+    /// so the subject's recipient sends it, and each party keeps its S002/S003
+    /// qualifier and internal identification (DE 0008 is there "to be included
+    /// by the recipient in response interchanges").
     fn reply_header(
         &self,
         syntax_identifier: &str,
@@ -2171,14 +2185,8 @@ impl Contrl {
             "UNB",
             vec![
                 Element::of(&[syntax_identifier, syntax_version]),
-                Element::of(&party_components(
-                    self.address.recipient_id(),
-                    self.address.recipient_qualifier(),
-                )),
-                Element::of(&party_components(
-                    self.address.sender_id(),
-                    self.address.sender_qualifier(),
-                )),
+                party(&self.address.recipient()),
+                party(&self.address.sender()),
                 Element::of(&[date, time]),
                 Element::of(&[control_reference]),
             ],
@@ -2213,22 +2221,13 @@ impl Contrl {
     }
 }
 
-/// The components of an S002/S003 party, omitting an absent qualifier.
-fn party_components<'a>(id: &'a str, qualifier: &'a str) -> Vec<&'a str> {
-    if qualifier.is_empty() {
-        vec![id]
-    } else {
-        vec![id, qualifier]
-    }
-}
-
-/// Build an S002/S003-shaped element, omitting an absent qualifier.
-fn party(id: &str, qualifier: &str) -> OwnedElement {
-    if qualifier.is_empty() {
-        OwnedElement::of(&[id.to_owned()])
-    } else {
-        OwnedElement::of(&[id.to_owned(), qualifier.to_owned()])
-    }
+/// An S002/S003/S006/S007 element without its trailing absent components.
+fn party<'a>(components: &[&'a str]) -> Element<'a> {
+    let used = components
+        .iter()
+        .rposition(|c| !c.is_empty())
+        .map_or(1, |last| last + 1);
+    Element::of(&components[..used])
 }
 
 /// `(first segment index, last segment index)` per message, in document order.
@@ -2293,8 +2292,22 @@ fn locate_issue(
         },
         None => anchor_for_code(stable),
     };
+    // An absent segment or group has no position of its own: its span is the
+    // segment that opens the structure it is missing from.
+    let absent = issue.kind == Some(FindingKind::Missing)
+        && issue.element_index.is_none()
+        && issue.segment_position.is_none();
     let target = match detail.anchor {
-        Anchor::Span(span) => segment_target(segments, messages, groups, span.start),
+        Anchor::Span(span) => {
+            segment_target(segments, messages, groups, span.start).map(|t| match t.message {
+                Some((message, _)) if absent => Target {
+                    tag: None,
+                    message: Some((message, None)),
+                    ..t
+                },
+                _ => t,
+            })
+        }
         Anchor::Service(tag) => Some(Target {
             tag: Some(tag),
             ..Target::interchange(true)
@@ -2323,14 +2336,14 @@ fn segment_target<'s>(
         Err(0) => return None,
         Err(next) => next - 1,
     };
-    let message = messages
-        .iter()
-        .enumerate()
-        .find(|(_, (start, end))| (*start..=*end).contains(&index))
-        .map(|(message_index, (start, _))| (message_index, u32::try_from(index - start + 1).ok()));
-    let group = groups
-        .iter()
-        .position(|(start, end)| (*start..=*end).contains(&index));
+    // Ranges are in document order and do not overlap: only the last one that
+    // starts at or before the segment can hold it.
+    let holding = |ranges: &[(usize, usize)]| {
+        let r = ranges.partition_point(|&(start, _)| start <= index);
+        r.checked_sub(1).filter(|&r| index <= ranges[r].1)
+    };
+    let message = holding(messages).map(|m| (m, u32::try_from(index - messages[m].0 + 1).ok()));
+    let group = holding(groups);
     Some(Target {
         tag: Some(segments[index].tag()),
         message,

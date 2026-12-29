@@ -1,11 +1,12 @@
 {% extends "base.html" %}
 
 {% block structured_data %}
+{{ super() }}
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "TechArticle",
-  "headline": {{ page.title | json_encode | safe }},
+  "headline": {{ page.extra.seo_title | default(value=page.title) | json_encode | safe }},
   "description": {{ page.description | json_encode | safe }},
   "url": {{ page.permalink | json_encode | safe }},
   "inLanguage": "en",
@@ -14,6 +15,7 @@
     "name": {{ config.title | json_encode | safe }},
     "url": {{ config.base_url | json_encode | safe }}
   },
+  "about": { "@id": "{{ config.base_url | safe }}#software" },
   "author": { "@type": "Person", "name": {{ config.author | json_encode | safe }} }
 }
 </script>
@@ -74,7 +76,12 @@
     </details>
     {% endif %}
 
-    {{ page.content | safe }}
+    {# Doctest set-up lines (`# …`) are compiled but not shown. -#}
+    {{ page.content
+       | regex_replace(pattern=`<span class="giallo-l"><span[^>]*>#(?: .*?</span>|</span></span>)(?:\n|(</code>))`, rep=`$1`)
+       | regex_replace(pattern=`(<code data-lang="rust">)(?:<span class="giallo-l"></span>\n)+`, rep=`$1`)
+       | regex_replace(pattern=`(?:\n|<span class="giallo-l"></span>)+</code>`, rep=`</code>`)
+       | safe }}
 
     <nav class="pager" aria-label="Guide">
       {% if page.lower %}<a class="prev" href="{{ page.lower.permalink }}"><span>Previous</span>{{ page.lower.title }}</a>{% endif %}

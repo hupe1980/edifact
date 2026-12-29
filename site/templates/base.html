@@ -7,12 +7,12 @@
 {#- Zola exposes `page` on pages and `section` on sections; resolve both so the
     head is correct everywhere instead of silently falling back to the site title. -#}
 {%- if page %}
-  {%- set meta_title = page.title %}
+  {%- set meta_title = page.extra.seo_title | default(value=page.title) %}
   {%- set meta_desc = page.description | default(value=config.description) %}
   {%- set meta_url = page.permalink %}
   {%- set meta_type = "article" %}
 {%- elif section %}
-  {%- set meta_title = section.title %}
+  {%- set meta_title = section.extra.seo_title | default(value=section.title) %}
   {%- set meta_desc = section.description | default(value=config.description) %}
   {%- set meta_url = section.permalink %}
   {%- set meta_type = "website" %}
@@ -32,20 +32,23 @@
 <meta name="description" content="{{ meta_desc }}">
 <link rel="canonical" href="{{ meta_url | safe }}">
 
-{#- Open Graph / Twitter: what link previews and search engines read.
-    No image is shipped, so the card type is `summary` — claiming
-    `summary_large_image` without one renders an empty box. -#}
+{%- set og_image = get_url(path='og.png', trailing_slash=false) %}
 <meta property="og:type" content="{{ meta_type }}">
 <meta property="og:site_name" content="{{ config.title }}">
 <meta property="og:title" content="{{ meta_title }}">
 <meta property="og:description" content="{{ meta_desc }}">
 <meta property="og:url" content="{{ meta_url | safe }}">
 <meta property="og:locale" content="en_US">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="{{ og_image | safe }}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="edifact: EDIFACT for Rust and Python">
+<meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="{{ meta_title }}">
 <meta name="twitter:description" content="{{ meta_desc }}">
+<meta name="twitter:image" content="{{ og_image | safe }}">
 
-<link rel="alternate" type="application/atom+xml" title="{{ config.title }}" href="{{ get_url(path='atom.xml', trailing_slash=false) }}">
+<link rel="alternate" type="text/plain" title="llms.txt" href="{{ get_url(path='llms.txt', trailing_slash=false) }}">
 <link rel="icon" href="{{ get_url(path='favicon.svg', trailing_slash=false) }}" type="image/svg+xml">
 
 <link rel="stylesheet" href="{{ get_url(path='main.css', trailing_slash=false) }}">
@@ -57,10 +60,12 @@
 {
   "@context": "https://schema.org",
   "@type": "SoftwareSourceCode",
+  "@id": "{{ config.base_url | safe }}#software",
   "name": "edifact",
   "description": {{ config.description | json_encode | safe }},
   "url": {{ config.base_url | json_encode | safe }},
   "codeRepository": {{ config.extra.repository | json_encode | safe }},
+  "sameAs": [{{ config.extra.crates_io | json_encode | safe }}, {{ config.extra.pypi | json_encode | safe }}, {{ config.extra.docs_rs | json_encode | safe }}],
   "programmingLanguage": ["Rust", "Python"],
   "license": ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"],
   "keywords": "EDIFACT, UN/EDIFACT, ISO 9735, EDI, parser, CONTRL, Rust, Python",
@@ -94,15 +99,15 @@
 <footer class="site-footer">
   <div class="wrap footer-inner">
     <p>
-      <strong>edifact</strong> — EDIFACT (ISO 9735) for Rust.
+      <strong>edifact</strong> — EDIFACT (ISO 9735) for Rust and Python.
       Dual-licensed <a href="{{ config.extra.repository }}/blob/main/LICENSE-MIT">MIT</a> or
       <a href="{{ config.extra.repository }}/blob/main/LICENSE-APACHE">Apache-2.0</a>.
     </p>
     <p class="footer-links">
       <a href="{{ config.extra.crates_io }}" rel="noopener">crates.io</a>
+      <a href="{{ config.extra.pypi }}" rel="noopener">PyPI</a>
       <a href="{{ config.extra.docs_rs }}" rel="noopener">docs.rs</a>
       <a href="{{ config.extra.repository }}" rel="noopener">GitHub</a>
-      <a href="{{ get_url(path='atom.xml', trailing_slash=false) }}">Atom</a>
     </p>
   </div>
 </footer>

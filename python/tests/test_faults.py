@@ -39,7 +39,8 @@ def test_every_case_meets_its_expectation(edifact_fault_case: FaultCase) -> None
         return
     # The layered report keeps the crate's severities: a code-list finding
     # (E014) is a warning there, an error from the envelope check alone.
-    report = edifact.parse(case.data, limits=case.limits).validate()
+    # `decode=False`: an unusable encoding is then a finding, not a ParseError.
+    report = edifact.parse(case.data, limits=case.limits, decode=False).validate()
     assert case.code in [issue.code for issue in report]
 
 
@@ -48,7 +49,10 @@ def test_every_acknowledgement_is_the_crates(edifact_fault_case: FaultCase) -> N
     reference = MANIFEST[case.id]
     try:
         contrl = edifact.acknowledge(
-            case.data, control_ref="ACK", prepared=datetime(2026, 1, 1), limits=case.limits
+            case.data,
+            control_ref="ACK",
+            prepared=datetime(2026, 1, 1),
+            limits=case.limits,
         )
     except (edifact.EnvelopeError, edifact.WriteError) as error:
         assert (reference["contrl"], error.code) == (None, reference["contrl_error"])

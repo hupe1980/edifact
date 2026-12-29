@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
+from enum import Enum
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -85,7 +88,7 @@ def test_an_open_or_empty_message_is_refused() -> None:
         edifact.InterchangeBuilder(HEADER).message("1", "ORDERS")
     with pytest.raises(TypeError):
         with edifact.InterchangeBuilder(HEADER).message("1", "ORDERS:D:96A:UN") as m:
-            m.segment("BGM", 220)  # type: ignore[arg-type]
+            m.segment("BGM", 2.5)  # type: ignore[arg-type]
 
 
 def test_a_header_is_checked() -> None:
@@ -190,3 +193,72 @@ def test_syntax_version_x_writes_the_8_digit_date_and_no_repetition_default() ->
     parsed = edifact.parse(data)
     assert parsed.header is not None and parsed.header.syntax_version == "X"
     assert parsed[2].element(3) is not None
+
+
+def _message(*values: Any) -> bytes:
+    builder = edifact.InterchangeBuilder(HEADER)
+    with builder.message("1", "ORDERS:D:96A:UN") as message:
+        message.segment("QTY", *values)
+    return builder.build().split(b"'")[2]
+
+
+class _Unit(int, Enum):
+    BOX = 7
+
+
+def test_numbers_are_written_plain() -> None:
+    assert _message(21, ("a", 12, Decimal("1E+3")), Decimal("-0.50")) == b"QTY+21+a:12:1000+-0.50"
+    assert _message(_Unit.BOX, 10**25) == b"QTY+7+" + str(10**25).encode()
+    for refused in (True, 2.5, b"1", object()):
+        with pytest.raises(TypeError, match="str, int, Decimal or None"):
+            _message(refused)
+    for text in ("NaN", "Infinity"):
+        with pytest.raises(ValueError, match="not a number"):
+            _message(Decimal(text))
+
+
+def test_a_finished_message_is_not_entered_again() -> None:
+    builder = edifact.InterchangeBuilder(HEADER)
+    first = builder.message("1", "ORDERS:D:96A:UN")
+    with first:
+        first.segment("BGM", "1")
+        with pytest.raises(edifact.WriteError, match="already open"):
+            first.__enter__()
+    second = builder.message("2", "ORDERS:D:96A:UN")
+    with pytest.raises(edifact.WriteError) as caught, first:
+        pass
+    assert caught.value.code == "E024"
+    assert first.__exit__(None, None, None) is False
+    # The second message is still open: nothing may be written without it.
+    with pytest.raises(edifact.WriteError, match="still open"):
+        builder.build()
+    with second:
+        second.segment("BGM", "2")
+    assert [m.reference for m in edifact.parse(builder.build()).messages] == ["1", "2"]
+    with pytest.raises(edifact.WriteError, match="finished"):
+        first.segment("BGM", "3")
+
+
+def test_an_open_message_is_named() -> None:
+    builder = edifact.InterchangeBuilder(HEADER)
+    builder.message("M7", "ORDERS:D:96A:UN")
+    for refused in (builder.build, lambda: builder.message("M8", "ORDERS:D:96A:UN")):
+        with pytest.raises(edifact.WriteError, match=r'E024: message "M7" \(ORDERS:D:96A:UN\)'):
+            refused()
+
+
+def test_a_message_type_keeps_every_part_or_is_refused() -> None:
+    builder = edifact.InterchangeBuilder(HEADER)
+    for wrong in ("ORDERS:D:96A:UN:EAN008:1:2:X", "ORDERS:D:96A", "ORDERS"):
+        with pytest.raises(ValueError, match="TYPE:VERSION"):
+            builder.message("1", wrong)
+    with builder.message("1", "ORDERS:D:96A:UN:EAN008::") as message:
+        message.segment("BGM", "1")
+    assert edifact.parse(builder.build()).messages[0].type == "ORDERS:D:96A:UN:EAN008"
+
+
+def test_a_message_type_carries_every_part_of_s009() -> None:
+    builder = edifact.InterchangeBuilder(HEADER)
+    with builder.message("1", "ORDERS:D:96A:UN::21:SUB") as message:
+        message.segment("BGM", "220")
+    assert b"UNH+1+ORDERS:D:96A:UN::21:SUB'" in builder.build()

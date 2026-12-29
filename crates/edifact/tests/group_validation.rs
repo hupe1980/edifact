@@ -761,7 +761,11 @@ mod placement_findings {
             Some("SG4[0]")
         );
         assert_eq!(issue.context_get("place"), Some("SG5-MALO"));
-        assert_eq!(issue.span(), None, "nothing to point at");
+        assert_eq!(
+            issue.span(),
+            Some(segs[2].span),
+            "the segment that opens the group"
+        );
 
         // A missing root place has no path.
         let segs = parse_segs("UNH+1+UTILMD:D:11A:UN'UNT+2+1'");
@@ -803,5 +807,18 @@ mod placement_findings {
                 .all(|i| i.layer() == Some(ValidationLayer::Structure))
         );
         assert_eq!(report.total_issues(), 3, "{report}");
+    }
+}
+
+#[test]
+fn a_trigger_takes_no_occurrence_bounds() {
+    use edifact::group::{GroupDef, SegmentPlace};
+    let build = |place: SegmentPlace| GroupDef::builder("SG1", place).build();
+    assert!(build(SegmentPlace::new("NAD").with_min(1).with_max(1)).is_ok());
+    for place in [
+        SegmentPlace::new("NAD").with_max(5),
+        SegmentPlace::new("NAD").with_min(2),
+    ] {
+        assert_eq!(build(place).expect_err("bounds").stable_code(), "E071");
     }
 }

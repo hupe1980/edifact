@@ -4,9 +4,10 @@
 # When you change a CI job, change the matching recipe in the same commit.
 #
 #   just              list every recipe
-#   just check        fast inner-loop gate (fmt + clippy + tests)
-#   just ci           everything CI runs (needs nightly for the docs.rs job)
-#   just ci-full      `just ci` plus the MSRV job and the benchmarks
+#   just check        type-check only, the fastest signal
+#   just pre-commit   fmt, clippy and tests
+#   just ci           the CI jobs that run on this toolchain (needs nightly for docs.rs)
+#   just ci-full      `just ci` plus MSRV, coverage and the benchmark smoke run
 #
 # `just VAR=value recipe` overrides a variable, e.g. `just locked= test` to drop
 # `--locked` while you are adding a dependency.
@@ -118,7 +119,7 @@ ui:
 # Review the diff before committing.  The expectations must hold ONLY this
 # crate's own messages: one that captures a rustc warning or note will drift on
 # the next release and bury real regressions.  Silence incidental lints at the
-# source (see crates/edifact-derive/tests/ui/support.rs) instead.
+# source instead.
 
 [doc("Re-bless the .stderr expectations after an intentional diagnostic change.")]
 ui-bless:
@@ -146,8 +147,7 @@ test-all-features:
 test-dtm:
     cargo test -p edifact --no-default-features --features dtm {{ locked }}
     cargo test -p edifact --release --no-default-features --features dtm {{ locked }} --test dtm_compare
-    diff <(cargo tree -p edifact -e normal --no-default-features --prefix none {{ locked }}) \
-         <(cargo tree -p edifact -e normal --no-default-features --features dtm --prefix none {{ locked }})
+    bash scripts/no-new-crates.sh dtm
 
 # The `time` conversions without the default features.
 test-dtm-time:
@@ -157,8 +157,7 @@ test-dtm-time:
 test-faults:
     cargo test -p edifact --no-default-features --features faults {{ locked }} --test fault_catalogue
     cargo test -p edifact --no-default-features --features faults {{ locked }} --doc faults
-    diff <(cargo tree -p edifact -e normal --no-default-features --prefix none {{ locked }}) \
-         <(cargo tree -p edifact -e normal --no-default-features --features faults --prefix none {{ locked }})
+    bash scripts/no-new-crates.sh faults
 
 # Compile and run the cookbook examples.
 test-examples:
@@ -289,6 +288,11 @@ fuzz-parity ITERATIONS="1000000":
     cargo test -p edifact --release --test parse_path_parity {{ locked }} exhaustive
     cargo test -p edifact --release --test reference_decoder {{ locked }}
 
+# Coverage-guided fuzzing of every target (the weekly `fuzz` workflow). Needs
+# nightly and `cargo install cargo-bolero@0.13.5 --locked`.
+fuzz-guided SECONDS="60" PARALLEL="2" FILTER=".":
+    bash scripts/fuzz-guided.sh {{ SECONDS }} {{ PARALLEL }} '{{ FILTER }}'
+
 # Resource bounds at the default limits (256 MiB streams) and the heap
 # factor, in release.
 test-release-limits:
@@ -314,7 +318,7 @@ bench-compare FROM="main" TO="pr":
 
 # Benchmarks and the MSRV job are not included — see `ci-full`.
 
-[doc("Everything CI runs, on this toolchain.")]
+[doc("The CI jobs that run on this toolchain and OS.")]
 ci: fmt-check clippy concepts-check feature-matrix doc doc-docsrs deny release-check fuzz fuzz-parity test-release-limits python python-sdist
 
 # The Python package: build in place, ruff, mypy strict, stubtest, pytest. Needs uv.
@@ -325,8 +329,13 @@ python:
 python-sdist:
     bash tools/python-sdist.sh
 
-# `ci` plus the MSRV job and the benchmark smoke run: the full pre-release gate.
-ci-full: ci msrv bench-smoke
+# `ci` plus the MSRV job, coverage and the benchmark smoke run: the full
+# pre-release gate.
+ci-full: ci msrv coverage bench-smoke
+
+# Line coverage of the library against the floor in scripts/coverage.sh.
+coverage:
+    bash scripts/coverage.sh
 
 # ── housekeeping ─────────────────────────────────────────────────────────────
 

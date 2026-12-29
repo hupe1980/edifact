@@ -1,5 +1,5 @@
-error: field `numbers`: #[edifact(repeat)] repeats a data element inside one segment; #[edifact(group)] repeats the segment itself — they are different structures
-  --> tests/ui/fail_repeat_with_group.rs:15:15
-   |
-15 |     #[edifact(repeat, group)]
-   |               ^^^^^^
+error: field `numbers`: #[edifact(group)] is only valid on message and group structs
+ --> tests/ui/fail_repeat_with_group.rs:6:23
+  |
+6 |     #[edifact(repeat, group)]
+  |                       ^^^^^

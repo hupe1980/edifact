@@ -45,7 +45,7 @@ def test_an_encoding_the_crate_does_not_decode_is_a_parse_error() -> None:
 
 def test_encoded_bytes_parse_like_the_text() -> None:
     data = edifact.encode_interchange(LATIN1)
-    for interchange in (edifact.parse(data, decode=True), edifact.parse(LATIN1)):
+    for interchange in (edifact.parse(data), edifact.parse(LATIN1)):
         element = interchange[1].element(3)
         assert element is not None
         assert element.components[0] == "Prüfung"

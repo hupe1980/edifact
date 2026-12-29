@@ -335,8 +335,8 @@ fn custom_service_characters_in_builder_text_are_syntax_not_values() {
         component_sep: b'|',
         element_sep: b'!',
         decimal_mark: b',',
-        release_char: b'#',
-        repetition_sep: b' ',
+        release_char: Some(b'#'),
+        repetition_sep: None,
         segment_term: b'~',
     };
     for de0133 in [None, Some("7")] {

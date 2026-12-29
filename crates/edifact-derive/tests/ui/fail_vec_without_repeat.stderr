@@ -1,0 +1,5 @@
+error: field `numbers`: a Vec<T> on a segment struct needs #[edifact(repeat)], one item per occurrence of the data element, or #[edifact(composite)], one per component
+ --> tests/ui/fail_vec_without_repeat.rs:6:5
+  |
+6 |     numbers: Vec<String>,
+  |     ^^^^^^^

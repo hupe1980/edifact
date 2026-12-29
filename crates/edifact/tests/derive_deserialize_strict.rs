@@ -222,7 +222,6 @@ struct ParityNadMs {
 
 #[derive(Debug, PartialEq, EdifactDeserialize)]
 struct ParityMessage {
-    #[edifact(group)]
     parties: Vec<ParityNadMs>,
 }
 

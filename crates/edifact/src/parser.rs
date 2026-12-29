@@ -92,13 +92,15 @@ impl<'a> PendingElement<'a> {
 
 fn resolve_release(
     val: &str,
-    release_char: char,
+    release_char: Option<char>,
     start_offset: usize,
 ) -> Result<Cow<'_, str>, EdifactError> {
-    if !val.contains(release_char) {
-        return Ok(Cow::Borrowed(val));
+    match release_char {
+        Some(release) if val.contains(release) => {
+            resolve_release_owned(val, release, start_offset).map(Cow::Owned)
+        }
+        _ => Ok(Cow::Borrowed(val)),
     }
-    resolve_release_owned(val, release_char, start_offset).map(Cow::Owned)
 }
 
 fn resolve_release_owned(
@@ -136,7 +138,7 @@ pub struct Parser<'a> {
     /// Buffered token from a previous `next()` call (tag peeked ahead).
     peeked: Option<Token<'a>>,
     /// Release character from the active service string advice.
-    release_char: char,
+    release_char: Option<char>,
     /// Reusable element buffer: the elements of the segment being read are
     /// collected here, then moved into a vector of exactly the right length.
     /// Grows geometrically and is kept for the whole parse, so a segment
@@ -145,18 +147,24 @@ pub struct Parser<'a> {
     /// Reader-path hint: when `Some(n)`, each segment's element vector is
     /// allocated once with capacity `n` and `scratch` is not used.
     element_capacity: Option<usize>,
+    /// An error was reported: what follows it is not known to be a segment.
+    failed: bool,
 }
 
 impl<'a> Parser<'a> {
     /// Construct a parser from a tokenizer.
     pub fn new(tokenizer: Tokenizer<'a>) -> Self {
-        let release_char = tokenizer.service_string_advice().release_char as char;
+        let release_char = tokenizer
+            .service_string_advice()
+            .release_char
+            .map(char::from);
         Self {
             tokenizer,
             peeked: None,
             release_char,
             scratch: Vec::new(),
             element_capacity: None,
+            failed: false,
         }
     }
 
@@ -188,10 +196,24 @@ impl Parser<'_> {
     }
 }
 
+/// Segments in input order. The first error is the last item.
 impl<'a> Iterator for Parser<'a> {
     type Item = Result<Segment<'a>, EdifactError>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        let item = self.read_segment();
+        self.failed = matches!(item, Some(Err(_)));
+        item
+    }
+}
+
+impl std::iter::FusedIterator for Parser<'_> {}
+
+impl<'a> Parser<'a> {
+    fn read_segment(&mut self) -> Option<Result<Segment<'a>, EdifactError>> {
         // Obtain the segment tag (may have been peeked from a previous iteration)
         let tok = match self.peeked.take() {
             Some(t) => Ok(t),
@@ -859,6 +881,14 @@ impl<R: BufRead> OwnedSegmentStream<R> {
         }
     }
 
+    /// Refuse service characters from the configuration that cannot be ones.
+    pub(crate) fn check_override(&self) -> Result<(), EdifactError> {
+        match self.config.service_string_advice {
+            Some(ssa) => ssa.checked().map(drop),
+            None => Ok(()),
+        }
+    }
+
     /// Hand out a segment that has been read and parsed, after checking the
     /// count budgets against it.
     fn hand_out(&mut self, seg: OwnedSegment) -> Result<OwnedSegment, EdifactError> {
@@ -890,7 +920,7 @@ impl<R: BufRead> OwnedSegmentStream<R> {
     fn read_head(&mut self, cursor: &mut SlowCursor) -> Result<HeadStep, EdifactError> {
         let bom = crate::tokenizer::UTF8_BOM;
         let mut prefix: SmallVec<[u8; 3]> = SmallVec::new();
-        let Some(&first) = self.reader.fill_buf()?.first() else {
+        let Some(&first) = fill_buf(&mut self.reader)?.first() else {
             return Ok(HeadStep::Segment(None));
         };
         // A byte order mark is one only at the start of the input.
@@ -1026,7 +1056,7 @@ impl<R: BufRead> OwnedSegmentStream<R> {
             if crate::tokenizer::sniff_syntax_version(&bytes)
                 .is_some_and(crate::SyntaxVersion::repetition_by_default)
             {
-                self.ssa.repetition_sep = b'*';
+                self.ssa.repetition_sep = Some(b'*');
             }
         }
         parse_located(&bytes, cut, start, self.ssa, max_segment_bytes).map(Some)
@@ -1118,7 +1148,10 @@ enum FastSegment {
 /// O(n) in the length of `buf`.  `memchr2` is used to fast-scan past bytes
 /// that are neither `release` nor `term`, so SIMD acceleration applies on
 /// platforms where `memchr` provides it.
-pub(crate) fn find_unescaped_term(buf: &[u8], term: u8, release: u8) -> Option<usize> {
+pub(crate) fn find_unescaped_term(buf: &[u8], term: u8, release: Option<u8>) -> Option<usize> {
+    let Some(release) = release else {
+        return memchr::memchr(term, buf);
+    };
     let mut i = 0;
     while i < buf.len() {
         // Fast-skip to the next byte that might be a release char or terminator.
@@ -1133,6 +1166,45 @@ pub(crate) fn find_unescaped_term(buf: &[u8], term: u8, release: u8) -> Option<u
         }
     }
     None
+}
+
+/// [`find_unescaped_term`] over a buffer that grows between calls: resumes at
+/// `*from` and leaves there the position the next call resumes at, so the bytes
+/// before it are scanned once however small the pieces arrive.
+///
+/// `*from` must not follow a release character that escapes it.
+pub(crate) fn resume_unescaped_term(
+    buf: &[u8],
+    from: &mut usize,
+    term: u8,
+    release: Option<u8>,
+) -> Option<usize> {
+    let tail = buf.get(*from..)?;
+    let found = find_unescaped_term(tail, term, release).map(|at| *from + at);
+    *from = match found {
+        Some(at) => at + 1,
+        None => {
+            // An unpaired release character at the end escapes a byte to come.
+            let run = tail.iter().rev().take_while(|&&b| Some(b) == release);
+            buf.len() - run.count() % 2
+        }
+    };
+    found
+}
+
+/// [`BufRead::fill_buf`], retrying an interrupted read as `std`'s own reading
+/// loops do.
+fn fill_buf<R: BufRead>(reader: &mut R) -> std::io::Result<&[u8]> {
+    loop {
+        match reader.fill_buf() {
+            // Asking again at the end of the input would read again.
+            Ok([]) => return Ok(&[]),
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    reader.fill_buf()
 }
 
 /// Whether `b` is inter-segment whitespace — the set the tokenizer skips.
@@ -1159,7 +1231,7 @@ fn try_fast_segment<R: BufRead>(
     max_segment_bytes: usize,
     budget: &Budget,
 ) -> FastSegment {
-    let buf = match reader.fill_buf() {
+    let buf = match fill_buf(reader) {
         Ok(b) => b,
         Err(e) => return FastSegment::Err(e.into()),
     };
@@ -1262,6 +1334,9 @@ impl<R: BufRead> Iterator for OwnedSegmentStream<R> {
                 max_input_bytes: self.budget.max_input_bytes(),
             };
             let read = if self.state == StreamState::Init {
+                if let Err(error) = self.check_override() {
+                    return self.fail(error);
+                }
                 self.state = StreamState::Running;
                 match self.read_head(&mut cursor) {
                     Ok(HeadStep::Una) => {
@@ -1327,16 +1402,6 @@ pub fn from_bufread_with_config<R: BufRead>(
     OwnedSegmentStream::with_config(reader, config)
 }
 
-/// Parse EDIFACT from an arbitrary reader as a streaming iterator.
-///
-/// # Resource bounds
-///
-/// As [`from_bufread`]: the [`ReaderConfig::default()`][ReaderConfig] limits
-/// apply; memory is one segment plus an 8 KiB read buffer.
-pub fn from_reader_stream<R: Read>(reader: R) -> OwnedSegmentStream<BufReader<R>> {
-    from_bufread(BufReader::new(reader))
-}
-
 /// Parse EDIFACT from an arbitrary reader as a streaming iterator with custom config.
 ///
 /// # Resource bounds
@@ -1394,7 +1459,7 @@ fn locate_segment<R: BufRead>(
         if bytes.len() == cap {
             // Peek, not read: the next byte only has to exist, and it may lie
             // beyond the byte budget without that being the first fault.
-            let more = pending.len() > 0 || !reader.fill_buf()?.is_empty();
+            let more = pending.len() > 0 || !fill_buf(reader)?.is_empty();
             return Ok((bytes, if more { Cut::Oversize } else { Cut::Eof }));
         }
         let byte = match pending.next() {
@@ -1415,7 +1480,7 @@ fn locate_segment<R: BufRead>(
         if !escaped && byte == ssa.segment_term {
             return Ok((bytes, Cut::Terminated));
         }
-        escaped = !escaped && byte == ssa.release_char;
+        escaped = !escaped && Some(byte) == ssa.release_char;
     }
 }
 
@@ -1431,7 +1496,7 @@ fn read_next_byte<R: BufRead>(
     reader: &mut R,
     cursor: &mut SlowCursor,
 ) -> Result<Option<u8>, EdifactError> {
-    if reader.fill_buf()?.is_empty() {
+    if fill_buf(reader)?.is_empty() {
         return Ok(None);
     }
     if let Some(max) = cursor.max_input_bytes
@@ -1448,7 +1513,7 @@ fn read_raw_byte<R: BufRead>(
     reader: &mut R,
     cursor: &mut SlowCursor,
 ) -> Result<Option<u8>, EdifactError> {
-    let Some(&byte) = reader.fill_buf()?.first() else {
+    let Some(&byte) = fill_buf(reader)?.first() else {
         return Ok(None);
     };
     reader.consume(1);

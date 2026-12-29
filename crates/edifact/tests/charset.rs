@@ -1069,3 +1069,59 @@ fn a_repertoire_the_version_does_not_define_is_an_e063_warning() {
 fn sniff_charset(input: &[u8]) -> Result<Option<Charset>, EdifactError> {
     sniff_encoding(input).map(|found| found.map(Encoding::charset))
 }
+
+/// A source that sends one chunk and must then be answered: another read is a
+/// failure of the test, as it would block on a socket.
+struct Live(Option<&'static [u8]>);
+
+impl std::io::Read for Live {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let chunk = self.0.take().expect("read again before the head was used");
+        buf[..chunk.len()].copy_from_slice(chunk);
+        Ok(chunk.len())
+    }
+}
+
+#[test]
+fn a_live_source_is_read_no_further_than_its_syntax_identifier() {
+    for head in [
+        b"UNB+UNOC:3+" as &[u8],
+        b"UNA:+.? 'UNB+UNOC:3+",
+        b"\xEF\xBB\xBFUNB+UNOC:3+",
+        b"UNH+1",
+    ] {
+        assert!(edifact::decode_reader(Live(Some(head))).is_ok());
+    }
+}
+
+#[test]
+fn a_head_split_at_any_byte_decodes_alike() {
+    struct Bytewise<'a>(&'a [u8]);
+    impl std::io::Read for Bytewise<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.len().min(1).min(buf.len());
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+    for raw in [
+        b"\xEF\xBB\xBF UNA:+.? '\r\nUNB+UNOC:3+M\xFCller+R'" as &[u8],
+        b"UNA|!.? ~UNB!UNOC|3!M\xFCller!R~",
+        b"UNH+1+ORDERS:D:96A:UN'",
+        b"UN",
+        b"\xEF\xBB",
+        b"",
+    ] {
+        let read = |reader: &mut dyn std::io::Read| {
+            let mut out = Vec::new();
+            edifact::decode_reader(reader).and_then(|mut r| {
+                std::io::Read::read_to_end(&mut r, &mut out).map_err(edifact::EdifactError::from)
+            })?;
+            Ok::<_, edifact::EdifactError>(out)
+        };
+        let whole = read(&mut &raw[..]).map_err(|e| e.to_string());
+        let bytewise = read(&mut Bytewise(raw)).map_err(|e| e.to_string());
+        assert_eq!(whole, bytewise, "{raw:?}");
+    }
+}

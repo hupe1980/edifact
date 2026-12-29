@@ -132,7 +132,7 @@ fn detaching_a_segment_preserves_repetitions() {
 
 fn rep_ssa() -> ServiceStringAdvice {
     ServiceStringAdvice {
-        repetition_sep: b'*',
+        repetition_sep: Some(b'*'),
         ..ServiceStringAdvice::default()
     }
 }

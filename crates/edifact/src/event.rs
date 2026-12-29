@@ -37,7 +37,7 @@ pub enum EdifactEvent<'a> {
     /// comes back collapsed into one occurrence.
     ///
     /// Requires an active repetition separator — see
-    /// [`ServiceStringAdvice::is_repetition_active`][crate::ServiceStringAdvice::is_repetition_active].
+    /// [`ServiceStringAdvice::repetition_sep`][crate::ServiceStringAdvice::repetition_sep].
     /// Without one there is no byte to separate occurrences with, so
     /// [`WriterEmitter`] returns
     /// [`EdifactError::RepetitionSeparatorNotDeclared`] rather than emitting
@@ -448,7 +448,7 @@ mod tests {
         );
     }
 
-    // ── protocol-violation tests (BUG 2.1) ───────────────────────────────────
+    // ── protocol-violation tests ───────────────────────────────────
 
     #[test]
     fn writer_emitter_element_before_start_segment_is_err() {

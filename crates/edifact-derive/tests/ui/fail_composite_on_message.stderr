@@ -1,5 +1,5 @@
 error: field `rff`: #[edifact(composite)] is only valid on segment structs
-  --> tests/ui/fail_composite_on_message.rs:24:15
+  --> tests/ui/fail_composite_on_message.rs:12:15
    |
-24 |     #[edifact(composite)]
+12 |     #[edifact(composite)]
    |               ^^^^^^^^^

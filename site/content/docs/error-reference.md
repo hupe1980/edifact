@@ -1,11 +1,14 @@
 +++
 title = "Error Reference"
-description = "Every EdifactError variant with its stable code E001-E073, the fields it carries, when it fires, and how to fix it."
+description = "Every edifact error code from E001 to E075: what it means, when it fires, the fields it carries and how to fix it."
 weight = 110
+
+[extra]
+seo_title = "EDIFACT error codes E001 to E075"
 +++
 
 Every error is an `EdifactError` variant with a stable, semver-protected code
-(`E001`–`E073`; `E064` and `E065` are unassigned) from `err.stable_code()`. The enum is
+(`E001`–`E075`; `E064` and `E065` are unassigned) from `err.stable_code()`. The enum is
 `#[non_exhaustive]`.
 
 ## Where an error points
@@ -32,8 +35,6 @@ assert_eq!(err.to_string(), "invalid segment tag \"bGM\" at byte offset 8");
 
 `ValidationIssue` has one positional field, `span`; `issue.start_offset()` gives
 its start.
-
----
 
 ## Quick lookup table
 
@@ -73,7 +74,7 @@ its start.
 | E035 | `SegmentLayoutMismatch` | Code-addressed access | — |
 | E036 | `LimitExceeded` | Parser (`ReaderConfig` budgets), repertoire sniff, header read | `offset` |
 | E037 | `RepetitionSeparatorNotDeclared` | Writer | — |
-| E038 | `CharacterNotInRepertoire` | Writer / `Charset::encode` | — |
+| E038 | `CharacterNotInRepertoire` | Writer / `Encoding::encode` | — |
 | E039 | `UnsupportedCharset` | `Charset::from_syntax_identifier` | — |
 | E040 | `NonFiniteNumber` | `DecimalFloat` serialization | — |
 | E041 | `CharacterRepertoireMismatch` | `Writer::begin_interchange` | — |
@@ -107,8 +108,8 @@ its start.
 | E071 | `InvalidGroupSchema` | `GroupDefBuilder::build`, `GroupSchema::{new, ordered}` | — |
 | E072 | `WriterPoisoned` | `Writer`, `MessageWriter`, `WriterEmitter` | — |
 | E073 | `InvalidContrlInput` | `InterchangeAddress`, `MessageIdentity`, `GroupIdentity`, `ContrlLocation`, `ContrlSubject`, `Contrl::from_locations` | — |
-
----
+| E074 | `NotUsed` | `Guide` | `span` |
+| E075 | `ReleaseCharacterNotDeclared` | Writer | — |
 
 ## Variant details
 
@@ -128,8 +129,6 @@ Reported only when nothing earlier among the bytes present is a fault: `BGM+220`
 
 **Fix**: Terminate every segment; check the payload was not truncated.
 
----
-
 ### E002 — `InvalidDelimiter`
 
 ```text
@@ -146,8 +145,6 @@ and reported here with the offset of that terminator.
 
 **Fix**: Check the UNA service string advice and the delimiter bytes in the payload;
 remove doubled segment terminators.
-
----
 
 ### E003 — `InvalidText`
 
@@ -169,8 +166,6 @@ Also raised by every decoding entry point (`Encoding::decode`,
 `from_reader_decoded`) for a byte in a slot the repertoire leaves undefined;
 `offset` is the byte's offset in the raw input.
 
----
-
 ### E004 — `MessageCountMismatch`
 
 ```text
@@ -186,8 +181,6 @@ not a number is `E048` and is not compared.
 **Fix**: Regenerate the `UNZ` segment with the correct count, or check for missing /
 extra `UNH..UNT` pairs. Reported by `CONTRL` as code 29 on `UCI`.
 
----
-
 ### E005 — `SegmentCountMismatch`
 
 ```text
@@ -201,8 +194,6 @@ does not match the actual count.
 (the `UNT`). A count of up to 10 digits (syntax version 4) is reported exactly.
 
 **Fix**: Recount segments and update `UNT` element 1.
-
----
 
 ### E006 — `InvalidSegmentTag`
 
@@ -219,8 +210,6 @@ ends at the tag).
 
 **Fix**: Segment tags must match `[A-Z]{3}`. Check for leading/trailing whitespace or
 lowercase letters.
-
----
 
 ### E007 — `InvalidUna`
 
@@ -240,8 +229,6 @@ came from the caller.
 
 **Fix**: Correct the `UNA`; the default is `UNA:+.? '`.
 
----
-
 ### E008 — `MissingRequiredElement`
 
 ```text
@@ -258,8 +245,6 @@ segment checked by envelope validation (`UNB+UNOA:3++R…`), or
 **Fix**: Add the missing element to the segment, or mark the field `Option<T>` if it
 is truly optional.
 
----
-
 ### E009 — `InvalidUtf8`
 
 ```text
@@ -268,8 +253,6 @@ serialized output contains invalid UTF-8
 
 **When**: The serializer's internal check found non-UTF-8 output. This is a bug;
 please report it.
-
----
 
 ### E010 — `Io`
 
@@ -282,8 +265,6 @@ please report it.
 **Fields**: wraps `IoError(std::io::Error)`.
 
 **Fix**: Check the underlying source or sink.
-
----
 
 ### E011 — `InvalidSegmentForMessage`
 
@@ -298,8 +279,6 @@ message type.
 
 **Fix**: Remove the unsupported segment or switch to the correct message type.
 
----
-
 ### E012 — `InvalidElementCount`
 
 ```text
@@ -313,8 +292,6 @@ elements than ISO 9735 defines (`UNT+3+1+X`).
 **Fields**: `tag`, `min`, `max`, `actual`, `span: Span`.
 
 **Fix**: Adjust the element count to within the directory-defined bounds.
-
----
 
 ### E013 — `InvalidComponentCount`
 
@@ -340,12 +317,10 @@ element with a component (`UNH+1:X+…`) is `E013`.
 
 **Fix**: Fix the composite element arity to match the directory definition.
 
----
-
 ### E014 — `InvalidCodeValue`
 
 ```text
-segment {tag} element {element_index}: '{value}' is not a valid code (code list {code_list})
+segment {tag} element {element_index} component {component_index}: '{value}' is not a valid code (code list {code_list})
 ```
 
 **When**: A field that should hold a code-list value contains an unrecognised code.
@@ -355,12 +330,10 @@ codes are common and the value is readable. In a service segment (`UN?`, an
 ISO 9735 code list such as DE 0031 in `UNB`) it is an **error**, and
 `validate_envelope` refuses the interchange.
 
-**Fields**: `tag`, `element_index`, `value`, `code_list`, `span: Span`, `suggestion: Option<&'static str>`.
+**Fields**: `tag`, `element_index`, `component_index`, `value`, `code_list`, `span: Span`, `suggestion: Option<&'static str>`.
 
 **Fix**: Use a valid code from the referenced code list. If `suggestion` is present,
 it will contain a remediation hint.
-
----
 
 ### E015 — `MissingSegment`
 
@@ -368,13 +341,12 @@ it will contain a remediation hint.
 required segment {tag} is missing from message (position {expected_position})
 ```
 
-**When**: Structural validation determined a mandatory segment is absent.
+**When**: Structural validation, or a typed message or group struct, finds a
+mandatory segment absent.
 
 **Fields**: `tag: String`, `expected_position: String` (human-readable position hint).
 
 **Fix**: Add the missing segment at the indicated position.
-
----
 
 ### E016 — `QualifierMismatch`
 
@@ -388,8 +360,6 @@ not match the expected value.
 **Fields**: `tag`, `actual`, `expected`, `span: Span`.
 
 **Fix**: Correct the qualifier or use the right qualified segment type.
-
----
 
 ### E017 — `ConditionalRequirementNotMet`
 
@@ -405,8 +375,6 @@ element 0 is `BY`") is absent.
 **Fix**: Provide the conditionally required element, or remove the element that
 triggered the condition.
 
----
-
 ### E019 — `InvalidReleaseSequence`
 
 ```text
@@ -420,8 +388,6 @@ following byte to escape.
 
 **Fix**: Remove the trailing release character, or add the character that should be
 escaped.
-
----
 
 ### E020 — `SegmentTooLong`
 
@@ -440,8 +406,6 @@ adversarially crafted or truncated input.
 **Fix**: Increase `ReaderConfig::max_segment_bytes` if the segment is legitimately
 large, or investigate why the terminator is missing.
 
----
-
 ### E021 — `MissingRequiredComponent`
 
 ```text
@@ -457,8 +421,6 @@ envelope validation (`UNB` without DE 0002), or `InterchangeHeader::parse`.
 **Fix**: Provide the missing component inside the composite element, or mark the
 field `Option<T>` if it is truly optional.
 
----
-
 ### E023 — `InterchangeTooLarge`
 
 ```text
@@ -471,8 +433,6 @@ corrupted or synthetic input.
 **Fields**: `count: u64`.
 
 **Fix**: Check the input; split very large interchanges.
-
----
 
 ### E024 — `InvalidEventSequence`
 
@@ -496,8 +456,6 @@ message, and a raw `UNB` or `UNZ` written while an interchange opened by
 `ComponentElement`; open and close an interchange with `begin_interchange` and
 `end_interchange()` only. Always a bug in the calling code.
 
----
-
 ### E025 — `InvalidElementPosition`
 
 ```text
@@ -509,8 +467,6 @@ one-based.
 
 **Fix**: Pass a position ≥ 1. `OwnedElementRef::new_unchecked` panics on 0
 instead of returning this error.
-
----
 
 ### E026 — `IncompatibleReleaseScopes`
 
@@ -529,8 +485,6 @@ release scope, or at most one may carry one.
 `ProfileRulePack::for_release`, or remove the scope from one pack before
 composing.
 
----
-
 ### E027 — `InvalidFieldValue`
 
 ```text
@@ -547,8 +501,6 @@ that contradicts its format code under this code (see
 **Fix**: Check that the qualifier element in segment `tag` at position
 `element_index` contains a recognised non-empty value.
 
----
-
 ### E028 — `UnexpectedDataToken`
 
 ```text
@@ -562,8 +514,6 @@ partial write, a missing tag, or corruption.
 
 **Fix**: Verify the input starts with a valid segment tag (three uppercase
 ASCII letters) and that no data or component separators appear before it.
-
----
 
 ### E030 — `ValidationErrors`
 
@@ -579,8 +529,6 @@ validation failed with {error_count} error(s)
 
 **Fix**: Inspect `report` for the issues, their locations and rule IDs.
 
----
-
 ### E031 — `UnrecognisedSyntaxIdentifier`
 
 ```text
@@ -595,8 +543,6 @@ It recognises `UNOA`–`UNOL`, `UNOW` and `UNOY`; `UNOX` and `KECA` are refused 
 
 **Fix**: Declare the repertoire the payload is actually written in.
 
----
-
 ### E032 — `DuplicateReference`
 
 ```text
@@ -610,8 +556,6 @@ a receiver keying on the reference would process one and drop the rest.
 **Fields**: `tag: String` (`UNH` or `UNG`), `reference: String`, `span: Span`.
 
 **Fix**: Assign a distinct control reference to every message and group.
-
----
 
 ### E033 — `UnknownDataElement`
 
@@ -632,8 +576,6 @@ the wrong index. The derive form (`#[edifact(element = "3055")]` under
 
 **Fix**: Check the identifier against the directory definition for that segment.
 
----
-
 ### E034 — `AmbiguousDataElement`
 
 ```text
@@ -648,8 +590,6 @@ so code-addressed access cannot pick one.
 **Fix**: Address the element positionally (`element_str` / `component_str`), or
 split the definition so the identifier is unique.
 
----
-
 ### E035 — `SegmentLayoutMismatch`
 
 ```text
@@ -662,8 +602,6 @@ example the `NAD` definition on a `DTM` segment. Rejected before any lookup.
 **Fields**: `expected: String` (the layout's tag), `actual: String`.
 
 **Fix**: Look the definition up by the segment's own tag.
-
----
 
 ### E036 — `LimitExceeded`
 
@@ -725,8 +663,6 @@ manual iteration can keep the partial result. On a long-lived stream use
 `ReaderConfig::unbounded().max_message_bytes(n)`: each message stays capped,
 the stream does not.
 
----
-
 ### E037 — `RepetitionSeparatorNotDeclared`
 
 ```text
@@ -735,8 +671,7 @@ declares no repetition separator
 ```
 
 **When**: A `Segment` carrying an `Element` with repetitions (ISO 9735-1 §8.7) was
-handed to a `Writer` whose `ServiceStringAdvice` holds the space "not used"
-sentinel at UNA position 7.
+handed to a `Writer` whose `ServiceStringAdvice` has `repetition_sep: None`.
 
 **Why**: There is no byte to put between the occurrences; a space would read
 back as one occurrence containing a space.
@@ -745,8 +680,6 @@ back as one occurrence containing a space.
 whose `repetition_sep` is set, or flatten the repetitions.
 
 **Recovery**: A refusal: nothing is written and the writer stays usable.
-
----
 
 ### E038 — `CharacterNotInRepertoire`
 
@@ -768,8 +701,6 @@ the value or text.
 be written and the writer is poisoned (`E072`). To skip bad records and
 continue, check values with `Charset::first_violation` before writing.
 
----
-
 ### E039 — `UnsupportedCharset`
 
 ```text
@@ -786,8 +717,6 @@ sequence would be read as an element separator.
 **Fix**: Ask the partner for `UNOC` or `UNOY`, or transcode the interchange with
 a dedicated codec before handing it to `edifact`.
 
----
-
 ### E040 — `NonFiniteNumber`
 
 ```text
@@ -802,8 +731,6 @@ serialized.
 
 **Fix**: Check the calculation, or omit the element rather than emitting a
 placeholder.
-
----
 
 ### E041 — `CharacterRepertoireMismatch`
 
@@ -823,8 +750,6 @@ it (`UNOC`, `UNOC in UTF-8`).
 **Fix**: Declare the writer's own encoding in the header, or leave the writer
 unbound: `begin_interchange` binds it to the header's.
 
----
-
 ### E042 — `EmptyInterchange`
 
 ```text
@@ -841,8 +766,6 @@ interchange to "contain at least one group, or one message or one package".
 `Writer::end_interchange` and `InterchangeBuilder::build` refuse to write one.
 
 **Fix**: Send nothing rather than an empty envelope.
-
----
 
 ### E043 — `EmptyMessage`
 
@@ -864,8 +787,6 @@ empty" only on `UCI`/`UCF`.
 
 **Fix**: Omit the message entirely if it has no content.
 
----
-
 ### E044 — `PackageNotSupported`
 
 ```text
@@ -884,8 +805,6 @@ DE 0810; it is not EDIFACT-encoded and cannot be tokenized.
 parse the remaining segments. `service::UNO` and `service::UNP` ship as layouts
 so the header and trailer themselves can be read by data element identifier.
 
----
-
 ### E045 — `BlankDataElementValue`
 
 ```text
@@ -903,8 +822,6 @@ element that should have been omitted. A **warning**: the value is readable.
 
 **Fix**: Omit the element instead of padding it. Emitted by
 [`SyntaxValidator`](@/docs/validation.md#syntax-validation).
-
----
 
 ### E046 — `SegmentWithoutDataElements`
 
@@ -926,8 +843,6 @@ EDIFACT spells a mandatory segment with no data to carry (§8.5).
 **Fix**: Supply the data, or drop the segment. Emitted by
 [`SyntaxValidator`](@/docs/validation.md#syntax-validation).
 
----
-
 ### E047 — `TooManyRepetitions`
 
 ```text
@@ -942,8 +857,6 @@ maximum number of occurrences.
 
 **Fix**: Reduce the occurrences, or correct the definition if the directory
 allows more. Reported by `CONTRL` as code 35.
-
----
 
 ### E048 — `InvalidCharacterType`
 
@@ -963,8 +876,6 @@ decimal mark — so `1.` and `.` are rejected while `.5` and `2.00` are not.
 `value: String`, `span: Span`.
 
 **Fix**: Send a value of the declared class. Reported by `CONTRL` as code 37.
-
----
 
 ### E049 — `DataElementTooLong`
 
@@ -986,8 +897,6 @@ decimal mark, and the exponent — `-123.45` is five characters, not seven.
 
 **Fix**: Shorten the value. Reported by `CONTRL` as code 39.
 
----
-
 ### E050 — `DataElementTooShort`
 
 ```text
@@ -1005,8 +914,6 @@ value means the element is absent (§8.1) rather than too short.
 
 **Fix**: Pad the value, or correct the definition if the directory declares it
 variable. Reported by `CONTRL` as code 40.
-
----
 
 ### E051 — `TrailingSeparator`
 
@@ -1034,8 +941,6 @@ trailing separators close a composite, `None` when they close the segment),
 **Fix**: Stop emitting separators once the last value is written. Reported by
 `CONTRL` as code 45.
 
----
-
 ### E052 — `GroupsAndMessagesMixed`
 
 ```text
@@ -1054,8 +959,6 @@ cannot describe the interchange at all.
 
 **Fix**: Put every message inside a group, or none of them. Reported by `CONTRL`
 as code 30.
-
----
 
 ### E053 — `InsignificantCharacters`
 
@@ -1083,8 +986,6 @@ Requires a declared [representation](@/docs/validation.md#data-element-represent
 
 **Fix**: Suppress the characters before sending. Reported by `CONTRL` as code 12.
 
----
-
 ### E054 — `GroupCountMismatch`
 
 ```text
@@ -1099,8 +1000,6 @@ and `UNE`.
 
 **Fix**: Correct DE 0060. Reported by `CONTRL` as code 29 on the group's `UCF`.
 
----
-
 ### E055 — `InteractiveSegmentNotSupported`
 
 ```text
@@ -1114,8 +1013,6 @@ segment (instead of `E015`), between `UNB` and `UNH`, or in a message body.
 
 **Fix**: Exchange the data as a batch interchange. Reported by `CONTRL` as code
 47.
-
----
 
 ### E056 — `SecuritySegmentNotSupported`
 
@@ -1133,8 +1030,6 @@ it were plain.
 **Fix**: Verify and remove the security segments before parsing, or agree on
 unsecured exchange. Reported by `CONTRL` as code 47.
 
----
-
 ### E057 — `ReservedServiceSegmentTag`
 
 ```text
@@ -1148,8 +1043,6 @@ segment tag UXX is reserved for service segments (ISO 9735-1 §7.7) and defines 
 **Fields**: `tag: String`, `span: Span`.
 
 **Fix**: Rename or remove the segment. Reported by `CONTRL` as code 15.
-
----
 
 ### E058 — `DataAfterInterchangeTrailer`
 
@@ -1168,8 +1061,6 @@ the slice, the reader and the recovering path alike.
 **Fix**: Split the input after each `UNZ` and parse every interchange on its
 own. Reported by `CONTRL` as code 33 on `UCI`.
 
----
-
 ### E059 — `UnsupportedSyntaxVersion`
 
 ```text
@@ -1182,8 +1073,6 @@ representations that differ between versions then accept either form.
 **Fields**: `value: String`, `span: Span` (DE 0002).
 
 **Fix**: Declare a supported version. Reported by `CONTRL` as code 2 on `UCI`.
-
----
 
 ### E060 — `InvalidDateTime`
 
@@ -1203,8 +1092,6 @@ Gregorian rule. A value of the wrong length is `E049`/`E050`, never also
 
 **Fix**: Send a real date and time. Reported by `CONTRL` as code 12.
 
----
-
 ### E061 — `EmptyGroup`
 
 ```text
@@ -1217,8 +1104,6 @@ group G1 contains no message
 
 **Fix**: Put at least one message in the group, or omit it. Reported by
 `CONTRL` as code 32 on the group's `UCF`.
-
----
 
 ### E062 — `UnsupportedCharacterEncoding`
 
@@ -1237,8 +1122,6 @@ reports it for undecoded segments.
 **Fix**: Ask the partner for UTF-8 (`7`) or the single-byte default, or
 transcode first. Reported by `CONTRL` as code 46 on `UCI`.
 
----
-
 ### E063 — `RepertoireNotInSyntaxVersion`
 
 ```text
@@ -1255,8 +1138,6 @@ still decodes.
 
 **Fix**: Declare a version that defines the repertoire. Reported by `CONTRL` as
 code 2 on `UCI`.
-
----
 
 ### E066 — `ActionNotPermitted`
 
@@ -1281,8 +1162,6 @@ example turn warnings off with `ContrlOptions::report_warnings(false)` when
 `UCM` admits only `4`. Not a fault of the subject interchange, so it has no
 `CONTRL` location.
 
----
-
 ### E067 — `InvalidContrlIdentifier`
 
 ```text
@@ -1298,8 +1177,6 @@ longer than three characters, DE 0057 empty or longer than six.
 
 **Fix**: Use the identifier the partner agreement names, within those lengths.
 Not a fault of the subject interchange, so it has no `CONTRL` location.
-
----
 
 ### E068 — `SegmentNotPlaced`
 
@@ -1323,8 +1200,6 @@ message, the `segment_position`.
 remove it. An ordered root that does not declare `UNT` reports the trailer this
 way — declare it, or resolve `MessageWindow::body()`.
 
----
-
 ### E069 — `TooManySegmentOccurrences`
 
 ```text
@@ -1340,8 +1215,6 @@ occurrence, kind `count`; a place `id` is in the context under `place`.
 
 **Fix**: Reduce the repetitions to the guide's maximum.
 
----
-
 ### E070 — `TooManyGroupOccurrences`
 
 ```text
@@ -1356,8 +1229,6 @@ extra instance.
 trigger segment).
 
 **Fix**: Reduce the group's repetitions to the guide's maximum.
-
----
 
 ### E071 — `InvalidGroupSchema`
 
@@ -1382,8 +1253,6 @@ A place or group below its `min` is reported as
 [`E015 MissingSegment`](#e015-missingsegment), kind `missing`, with the
 instance's `group_path` and the group's trigger tag.
 
----
-
 ### E072 — `WriterPoisoned`
 
 ```text
@@ -1407,8 +1276,6 @@ Refusals — `E006`, `E024`, `E037`, `E041` and every `begin_interchange`/`end_i
 **Fix**: The output is incomplete; do not send it. Start a new `Writer`.
 `Writer::into_inner` (or `WriterEmitter::into_inner`) returns the sink with the
 partial bytes for inspection. Close every message with `MessageWriter::finish()`.
-
----
 
 ### E073 — `InvalidContrlInput`
 
@@ -1440,7 +1307,36 @@ CONTRL input location "UCD message 0 segment 2 code 23": ISO 9735-10 does not pe
 **Fix**: Build inputs from the subject's own values and give each fault the
 level ISO 9735-10 permits for its code. Nothing is rendered.
 
----
+### E074 — `NotUsed`
+
+```text
+segment {tag} is marked not used by the guide
+```
+
+**When**: A segment, data element or component holds a value where a
+[guide](@/docs/implementation-guides.md) or its per-place hook says `N`, not
+used. `element_index` and `component_index` name the position; both are `None`
+for a whole segment.
+
+**Fix**: Remove the value, or correct the status in the guide.
+
+**Recovery**: A finding: the message is still parsed and checked to its end.
+
+### E075 — `ReleaseCharacterNotDeclared`
+
+```text
+cannot write the service character {character:?}: the active service string
+advice declares no release character
+```
+
+**When**: A value holding a service character is written with a
+`ServiceStringAdvice` whose `release_char` is `None`.
+
+**Why**: Written as it is, the character would split the value for the receiver.
+
+**Fix**: Set `release_char`, or remove the character from the value.
+
+**Recovery**: The writer is poisoned: part of the segment may be written.
 
 ## Retired codes
 
@@ -1452,8 +1348,6 @@ A code is never reissued, so a stored code always means the same condition:
 | E022 | `UnexpectedMessageType` | Message dispatch is a `match` on `MessageWindow::message_type`, not a registry. |
 | E029 | `FunctionalGroupNotSupported` | Functional groups (`UNG`/`UNE`) are parsed and validated natively. |
 | E062–E065 | — | Reserved; never assigned. |
-
----
 
 ## Matching errors
 
@@ -1480,31 +1374,25 @@ fn handle(err: EdifactError) {
 }
 ```
 
----
-
 ## Stable codes in logs
 
 Log `err.stable_code()` as a searchable field:
 
-```rust,ignore
+```rust
 use edifact::from_bytes;
 
 match from_bytes(b"BAD").collect::<Result<Vec<_>, _>>() {
     Ok(_) => {}
     Err(e) => {
-        tracing::error!(code = e.stable_code(), error = %e, "EDIFACT parse error");
+        eprintln!("code={} error={e}", e.stable_code());
     }
 }
 ```
-
----
 
 ## Diagnostics
 
 The `diagnostics` feature implements `miette::Diagnostic` for `EdifactError`:
 the stable code, severity and a help text. See [Diagnostics](@/docs/diagnostics.md).
-
----
 
 ## Next steps
 

@@ -7,19 +7,25 @@ on:
   pull_request:
   workflow_call:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
+# Actions are pinned by commit SHA; the comment names the release it resolves to.
 jobs:
   lint:
     runs-on: ubuntu-latest
     name: lint
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Clippy (all targets, all features, warnings denied)
@@ -29,7 +35,9 @@ jobs:
     runs-on: ubuntu-latest
     name: concepts-check
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Published files must not cite the gitignored planning paths.
       - run: bash scripts/test-concepts-check.sh
       - run: bash scripts/concepts-check.sh
@@ -38,8 +46,10 @@ jobs:
     runs-on: ubuntu-latest
     name: deny
     steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           # `--all-features` is the action default, but stated explicitly: it
           # decides whether the optional `miette` subtree is in the graph, and
@@ -51,15 +61,16 @@ jobs:
     runs-on: ubuntu-latest
     name: msrv-check
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.88.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # The derive UI suite runs here and on the stable feature-matrix job.
-      # Its blessed .stderr files hold only the derive's own diagnostics — the
-      # one rustc-rendered warning they used to capture is now silenced at the
-      # source — so the expectations no longer drift between toolchains.
+      # Its .stderr files hold only the derive's own diagnostics, so they match
+      # on every toolchain.
       - name: Verify workspace builds and tests on MSRV
         env:
           EDIFACT_UI_TESTS: "1"
@@ -69,18 +80,37 @@ jobs:
     runs-on: ubuntu-latest
     name: docsrs-check
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: nightly
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Build docs.rs-style docs with warnings denied
         env:
           RUSTDOCFLAGS: --cfg docsrs -D warnings
         run: cargo +nightly doc -p edifact --all-features --no-deps --locked
 
-  feature-matrix:
+  coverage:
     runs-on: ubuntu-latest
+    name: coverage
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-llvm-cov@0.9.1
+      - name: Line coverage of the library against its floor
+        run: bash scripts/coverage.sh
+
+  feature-matrix:
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -93,22 +123,26 @@ jobs:
             command: cargo test -p edifact --no-default-features --locked
           - name: test-all-features
             command: cargo test -p edifact --all-features --locked
+          - name: test-macos
+            os: macos-latest
+            command: cargo test --workspace --all-features --locked
+          - name: test-windows
+            os: windows-latest
+            command: cargo test --workspace --all-features --locked
           # The codec alone: tests in debug and release (range edges), and
           # `dtm` must add no crate to the dependency tree.
           - name: test-dtm
             command: >-
               cargo test -p edifact --no-default-features --features dtm --locked &&
               cargo test -p edifact --release --no-default-features --features dtm --locked --test dtm_compare &&
-              diff <(cargo tree -p edifact -e normal --no-default-features --prefix none --locked)
-              <(cargo tree -p edifact -e normal --no-default-features --features dtm --prefix none --locked)
+              bash scripts/no-new-crates.sh dtm
           - name: test-dtm-time
             command: cargo test -p edifact --no-default-features --features dtm-time --locked
           - name: test-faults
             command: >-
               cargo test -p edifact --no-default-features --features faults --locked --test fault_catalogue &&
               cargo test -p edifact --no-default-features --features faults --locked --doc faults &&
-              diff <(cargo tree -p edifact -e normal --no-default-features --prefix none --locked)
-              <(cargo tree -p edifact -e normal --no-default-features --features faults --prefix none --locked)
+              bash scripts/no-new-crates.sh faults
           # The UI expectations are toolchain-portable, so run them on stable
           # too: pinning them to MSRV alone meant a regression in the derive's
           # diagnostics went unseen until that one job ran.
@@ -122,19 +156,24 @@ jobs:
             command: cargo test -p edifact --benches --no-run --locked
     name: ${{ matrix.name }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Run ${{ matrix.name }}
+        shell: bash
         run: ${{ matrix.command }}
 
   fuzz-smoke:
     runs-on: ubuntu-latest
     name: fuzz-smoke
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # `cargo test` runs the bolero targets in bounded random-exploration mode.
       # This job additionally runs them in release for a longer, faster sweep.
       - name: Run property/fuzz targets
@@ -164,73 +203,23 @@ jobs:
     name: benchmark-smoke
     if: github.event_name == 'pull_request'
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Run criterion benchmark smoke suite
         run: cargo bench -p edifact --bench bench_criterion -- --noplot --sample-size 10
-      - name: Download latest main benchmark baseline artifact
-        id: download-baseline
-        continue-on-error: true
-        uses: dawidd6/action-download-artifact@v3
-        with:
-          workflow: ci.yml
-          workflow_conclusion: success
-          branch: main
-          name: criterion-baseline-main
-          path: target/
-          if_no_artifact_found: warn
-      - name: Install critcmp
-        if: steps.download-baseline.outcome == 'success'
-        run: cargo install critcmp --locked
-      - name: Save PR benchmark baseline
-        if: steps.download-baseline.outcome == 'success'
-        run: cargo bench -p edifact --bench bench_criterion -- --noplot --sample-size 20 --save-baseline pr
-      - name: Compare PR performance against main baseline
-        if: steps.download-baseline.outcome == 'success'
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Report only: critcmp `--threshold` filters output and exits 0 on a
-          # regression; it fails on errors such as no matching benchmarks
-          # (a baseline from before a rename), which is skipped below.
-          if output=$(critcmp main pr --threshold 5 2>&1); then
-            echo "$output" | tee bench-compare.log
-          elif echo "$output" | grep -qi "no benchmark comparisons"; then
-            echo "No comparable benchmarks found; the main baseline may be from a different benchmark set. Skipping regression gate."
-          else
-            echo "$output" | tee bench-compare.log
-            exit 1
-          fi
-      - name: Baseline unavailable notice
-        if: steps.download-baseline.outcome != 'success'
-        run: echo "No main baseline artifact available yet; skipped PR baseline comparison."
-
-  benchmark-full-baseline:
-    runs-on: ubuntu-latest
-    name: benchmark-full-baseline
-    # Not when the release workflow calls CI: the baseline is main's.
-    if: github.workflow == 'CI' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Run full criterion suite and save main baseline
-        run: cargo bench -p edifact --bench bench_criterion -- --noplot --sample-size 50 --warm-up-time 2 --measurement-time 8 --save-baseline main
-      - name: Upload criterion baseline artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: criterion-baseline-main
-          path: target/criterion
-          if-no-files-found: error
 
   release-check:
     runs-on: ubuntu-latest
     name: release-check
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # Stale tarballs from the cache must not satisfy the contents check.
       - name: Verify both crates package cleanly
         run: |
@@ -257,10 +246,6 @@ jobs:
   semver:
     runs-on: ubuntu-latest
     name: semver
-    # Reads the repository and writes the job summary; a third-party installer
-    # runs here, so the token gets no write scope.
-    permissions:
-      contents: read
     env:
       DERIVE_NOTE: >-
         edifact-derive is a proc-macro crate and is not semver-analysed; its
@@ -270,9 +255,11 @@ jobs:
         to the next minor (and the edifact-derive requirement in
         crates/edifact/Cargo.toml) and add a Migration note under [Unreleased].
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-semver-checks@0.51.0

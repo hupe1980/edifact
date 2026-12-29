@@ -1,0 +1,5 @@
+error: #[edifact(allow_unplaced)] needs a #[edifact(group)] field; a message without one already skips what fits no field
+  --> tests/ui/fail_allow_unplaced_without_group.rs:10:11
+   |
+10 | #[edifact(allow_unplaced)]
+   |           ^^^^^^^^^^^^^^

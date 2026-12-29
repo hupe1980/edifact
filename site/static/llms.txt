@@ -1,0 +1,37 @@
+# edifact
+
+> EDIFACT (ISO 9735) library for Rust and Python: parse, validate, write and acknowledge (CONTRL) interchanges. Strict, zero-copy, bounded by default against hostile input.
+
+- Rust: `cargo add edifact` (MSRV 1.88). Python: `pip install edifact` (3.11+).
+- Standard: ISO 9735 batch syntax, versions 1-4 and X; character sets UNOA-UNOL, UNOW, UNOY.
+- Not included: interactive EDI, security segments, UN/EDIFACT directory data, implementation guide content.
+- Licence: MIT or Apache-2.0.
+
+## Guides
+
+- [Getting Started](https://hupe1980.github.io/edifact/docs/getting-started/): Install the edifact crate, parse a first EDIFACT interchange, map it to structs, validate it, and choose feature flags.
+- [Python](https://hupe1980.github.io/edifact/docs/python/): The edifact package on PyPI: parse, validate, acknowledge and build EDIFACT interchanges in Python with a strict Rust engine.
+- [Core Concepts](https://hupe1980.github.io/edifact/docs/core-concepts/): The EDIFACT wire format: segments, data elements, components, the UNA service string, release characters and repetition, with the Rust types.
+- [Character Sets](https://hupe1980.github.io/edifact/docs/character-sets/): Decode and encode EDIFACT character sets UNOA to UNOL, UNOW and UNOY as UNB declares them, and check a payload against its repertoire.
+- [Parsing](https://hupe1980.github.io/edifact/docs/parsing/): Parse EDIFACT from byte slices or readers: zero-copy segments, byte spans, UNA handling, envelope checks and limits for untrusted input.
+- [Writing](https://hupe1980.github.io/edifact/docs/writing/): Write EDIFACT interchanges and messages with computed UNT and UNZ counts, automatic escaping, custom UNA and repeating elements.
+- [Dates and times](https://hupe1980.github.io/edifact/docs/dates-and-times/): Decode, compare, build and validate EDIFACT DTM values by UNCL 2379 format code (102, 203, 303, 719, …), with time crate conversions.
+- [Typed Derive](https://hupe1980.github.io/edifact/docs/typed-derive/): Map EDIFACT segments, composites, segment groups and messages onto Rust structs, and address fields by data element identifier.
+- [Streaming](https://hupe1980.github.io/edifact/docs/streaming/): Process large EDIFACT files one segment or message at a time with reader iterators, message windows and typed extraction.
+- [Validation](https://hupe1980.github.io/edifact/docs/validation/): Validate EDIFACT in layers: envelope counts and references, ISO 9735 syntax, character set, structure, code lists and profile rules.
+- [Segment Groups](https://hupe1980.github.io/edifact/docs/segment-groups/): Resolve EDIFACT segment groups (SG1, SG2, …) into a tree: ordered groups, discriminators, occurrence counts and group-scoped rules.
+- [Implementation Guides](https://hupe1980.github.io/edifact/docs/implementation-guides/): Load an EDIFACT implementation guide (MIG) as JSON and check structure, cardinality, representations and codes against it.
+- [Profile Packs](https://hupe1980.github.io/edifact/docs/profile-packs/): Author, compose, merge and filter EDIFACT business rules as profile packs, including rules per segment group.
+- [CONTRL Acknowledgements](https://hupe1980.github.io/edifact/docs/contrl/): Generate CONTRL (ISO 9735-4) receipts, acknowledgements and rejections from a validation report, a broken interchange or stored faults.
+- [Diagnostics](https://hupe1980.github.io/edifact/docs/diagnostics/): Render EDIFACT errors and validation findings with miette: stable codes, help text and the faulty bytes underlined.
+- [Async Integration](https://hupe1980.github.io/edifact/docs/async-integration/): Parse EDIFACT in async Rust: the sans-I/O FeedParser for bytes as they arrive, and patterns for the blocking readers on tokio.
+- [Error Reference](https://hupe1980.github.io/edifact/docs/error-reference/): Every edifact error code from E001 to E075: what it means, when it fires, the fields it carries and how to fix it.
+- [Fault Catalogue](https://hupe1980.github.io/edifact/docs/fault-catalogue/): Broken EDIFACT interchanges for testing a receiver in any language, each with its error code, byte offset and expected CONTRL.
+- [Performance](https://hupe1980.github.io/edifact/docs/performance/): Allocation budget, memory bounds per entry point, benchmarks and limit tuning for edifact, each figure asserted by a test.
+
+## Reference
+
+- [Rust API](https://docs.rs/edifact): every type and function.
+- [Threat model](https://github.com/hupe1980/edifact/blob/main/crates/edifact/THREAT_MODEL.md): what is defended, with the test behind each claim.
+- [Changelog](https://github.com/hupe1980/edifact/blob/main/CHANGELOG.md): releases and migration notes.
+- [Source](https://github.com/hupe1980/edifact)

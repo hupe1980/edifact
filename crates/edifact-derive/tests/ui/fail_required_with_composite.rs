@@ -3,24 +3,13 @@
 //! The `required` attribute is only enforced in the scalar element/component
 //! deserialization path; composite fields do not implement its semantics.  The
 //! macro must reject this combination at compile time.
-#[path = "support.rs"]
-mod support;
+use edifact::EdifactDeserialize;
 
-pub use support::edifact::{
-    CompositeElement, EdifactCompositeDeserialize, EdifactCompositeSerialize, EdifactDeserialize,
-    EdifactError, EdifactEvent, EdifactSegmentTag, EdifactSerialize, EventEmitter,
-    Segment, composite_element,
-    SegmentSliceExt};
-
-extern crate self as edifact;
-pub use support::edifact::helpers;
-
-use edifact_derive::EdifactDeserialize as DeriveEdifactDeserialize;
-
-#[derive(DeriveEdifactDeserialize)]
+#[derive(EdifactDeserialize)]
 #[edifact(segment = "DTM")]
 struct DtmSegment {
     #[edifact(element = 0, composite, required)]
-    date_time: Option<Vec<String>>}
+    date_time: Option<Vec<String>>,
+}
 
 fn main() {}

@@ -1,5 +1,5 @@
 error: EdifactSerialize/EdifactDeserialize do not support generic structs
-  --> tests/ui/fail_generic_struct.rs:14:23
-   |
-14 | struct GenericSegment<T> {
-   |                       ^
+ --> tests/ui/fail_generic_struct.rs:5:23
+  |
+5 | struct GenericSegment<T> {
+  |                       ^

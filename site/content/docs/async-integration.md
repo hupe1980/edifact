@@ -1,10 +1,13 @@
 +++
 title = "Async Integration"
-description = "Parse EDIFACT in async code: the sans-I/O FeedParser for bytes as they arrive, and patterns for the blocking readers."
+description = "Parse EDIFACT in async Rust: the sans-I/O FeedParser for bytes as they arrive, and patterns for the blocking readers on tokio."
 weight = 100
+
+[extra]
+seo_title = "Async EDIFACT parsing with tokio"
 +++
 
-For async sources use [`FeedParser`](https://docs.rs/edifact/latest/edifact/struct.FeedParser.html),
+For async sources use [`FeedParser`](https://docs.rs/edifact/latest/edifact/feed/struct.FeedParser.html),
 which does no I/O: you read with your runtime and feed it the bytes, and it
 hands out each segment as soon as they complete it. No runtime is a
 dependency, and no thread blocks.

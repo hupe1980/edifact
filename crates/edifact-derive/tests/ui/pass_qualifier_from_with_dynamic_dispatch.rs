@@ -1,42 +1,35 @@
+use edifact::EdifactDeserialize;
+
 /// Trybuild pass: `qualifier_from = N` on a segment struct used in a message
 /// must compile cleanly.  The qualifier element index can be any valid u32.
-#[path = "support.rs"]
-mod support;
-
-pub use support::edifact::{
-    Element, EdifactDeserialize, EdifactError, EdifactEvent, EdifactSegmentTag,
-    EdifactSerialize, EventEmitter, Segment, SegmentSliceExt};
-
-extern crate self as edifact;
-pub use support::edifact::helpers;
-
-use edifact_derive::EdifactDeserialize as DeriveEdifactDeserialize;
-
 /// Qualifier is taken from element 0, component 0 at runtime.
-#[derive(DeriveEdifactDeserialize)]
+#[derive(EdifactDeserialize)]
 #[edifact(segment = "RFF", qualifier_from = 0)]
 struct RffAny {
     #[edifact(element = 0)]
     qualifier: String,
     #[edifact(element = 0, component = 1)]
-    value: Option<String>}
+    value: Option<String>,
+}
 
 /// Qualifier is taken from element 1 (non-zero index).
-#[derive(DeriveEdifactDeserialize)]
+#[derive(EdifactDeserialize)]
 #[edifact(segment = "NAD", qualifier_from = 0)]
 struct NadAny {
     #[edifact(element = 0)]
     party_qualifier: String,
     #[edifact(element = 1)]
-    party_id: Option<String>}
+    party_id: Option<String>,
+}
 
 /// A message struct that maps dynamically-qualified segments.
-#[derive(DeriveEdifactDeserialize)]
+#[derive(EdifactDeserialize)]
 struct Message {
     #[edifact(qualifier = "ON")]
     order_reference: Option<RffAny>,
     #[edifact(qualifier = "BY")]
-    buyer: Option<NadAny>}
+    buyer: Option<NadAny>,
+}
 
 fn main() {
     let _ = std::any::type_name::<Message>();

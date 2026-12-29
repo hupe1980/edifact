@@ -1,38 +1,31 @@
-#[path = "support.rs"]
-mod support;
+use edifact::EdifactDeserialize;
 
-pub use support::edifact::{
-    Element, EdifactDeserialize, EdifactError, EdifactEvent, EdifactSegmentTag,
-    EdifactSerialize, EventEmitter, Segment, SegmentSliceExt};
-
-extern crate self as edifact;
-pub use support::edifact::helpers;
-
-use edifact_derive::EdifactDeserialize as DeriveEdifactDeserialize;
-
-#[derive(DeriveEdifactDeserialize)]
+#[derive(EdifactDeserialize)]
 #[edifact(segment = "NAD")]
 struct NadSegment {
     #[edifact(element = 0)]
     qualifier: String,
     #[edifact(element = 1)]
-    party_id: Option<String>}
+    party_id: Option<String>,
+}
 
-#[derive(DeriveEdifactDeserialize)]
+#[derive(EdifactDeserialize)]
 #[edifact(segment = "RFF", qualifier_from = 0)]
 struct RffSegment {
     #[edifact(element = 0)]
     qualifier: String,
     #[edifact(element = 1)]
-    value: Option<String>}
+    value: Option<String>,
+}
 
-#[derive(DeriveEdifactDeserialize)]
+#[derive(EdifactDeserialize)]
 struct Message {
     #[edifact(qualifier = "MS")]
     market_sender: Option<NadSegment>,
     #[edifact(qualifier = "MR")]
     market_receiver: Option<NadSegment>,
-    reference: Option<RffSegment>}
+    reference: Option<RffSegment>,
+}
 
 fn main() {
     let _ = std::any::type_name::<Message>();

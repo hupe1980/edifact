@@ -1,6 +1,6 @@
 +++
-title = "edifact — EDIFACT for Rust and Python"
-description = "EDIFACT (ISO 9735) parser, validator and writer for Rust and Python: zero-copy and sans-I/O parsing, typed derive macros, layered validation, CONTRL acknowledgements. Bounded by default against hostile input."
+title = "EDIFACT parser, validator and writer for Rust and Python"
+description = "Parse, validate, write and acknowledge EDIFACT (ISO 9735) in Rust and Python. Zero-copy, strict, and bounded by default against hostile input."
 template = "index.html"
 
 # One list feeds the visible FAQ and its FAQPage structured data. `answer` is
@@ -18,8 +18,14 @@ link = "docs/parsing.md"
 link_text = "Parsing"
 
 [[extra.faq]]
-question = "Can I use it from Python?"
-answer = "Yes: <code>pip install edifact</code> (Python 3.11+, wheels for Linux, macOS and Windows). The package runs the same Rust engine with the same limits and error codes, and releases the GIL on large work."
+question = "How do I parse EDIFACT in Rust?"
+answer = "<code>cargo add edifact</code>, then iterate <code>edifact::from_bytes(input)</code>: each item is a segment with its tag, elements and components, release characters resolved. <code>from_reader</code> does the same for files and sockets."
+link = "docs/getting-started.md"
+link_text = "Getting Started"
+
+[[extra.faq]]
+question = "How do I parse EDIFACT in Python?"
+answer = "<code>pip install edifact</code>, then <code>edifact.parse(data)</code> (Python 3.11+, wheels for Linux, macOS and Windows). The package runs the same Rust engine with the same limits and error codes, and releases the GIL on large work."
 link = "docs/python.md"
 link_text = "Python"
 
@@ -52,6 +58,12 @@ question = "Can it generate CONTRL acknowledgements?"
 answer = "Yes. A <code>CONTRL</code> (ISO 9735-4) is built from the validation report, from the faults of a broken interchange, or from decisions stored for later, so it cannot disagree with what was found."
 link = "docs/contrl.md"
 link_text = "CONTRL"
+
+[[extra.faq]]
+question = "Can it check a message against an implementation guide (MIG)?"
+answer = "Yes. A guide is data: load it as JSON or build it in Rust, and every message is checked for places, order, counts, statuses, representations and codes. The crate ships no guide content."
+link = "docs/implementation-guides.md"
+link_text = "Implementation Guides"
 
 [[extra.faq]]
 question = "Is it safe against hostile input?"

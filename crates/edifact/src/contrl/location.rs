@@ -667,11 +667,6 @@ pub(crate) fn detail_of(error: &EdifactError) -> Option<Detail<'_>> {
             span,
             ..
         }
-        | E::InvalidCodeValue {
-            element_index,
-            span,
-            ..
-        }
         | E::ConditionalRequirementNotMet {
             element_index,
             span,
@@ -694,6 +689,12 @@ pub(crate) fn detail_of(error: &EdifactError) -> Option<Detail<'_>> {
             }
         }
         E::BlankDataElementValue {
+            element_index,
+            component_index,
+            span,
+            ..
+        }
+        | E::InvalidCodeValue {
             element_index,
             component_index,
             span,
@@ -725,6 +726,21 @@ pub(crate) fn detail_of(error: &EdifactError) -> Option<Detail<'_>> {
         } => Detail::new(Anchor::Span(*span))
             .element(*element_index)
             .component(*component_index),
+        E::NotUsed {
+            element_index,
+            component_index,
+            span,
+            ..
+        } => {
+            let mut detail = Detail::new(Anchor::Span(*span));
+            if let Some(element) = element_index {
+                detail = detail.element(*element);
+            }
+            if let Some(component) = component_index {
+                detail = detail.component(*component);
+            }
+            detail
+        }
         // Not faults of the subject input: nothing to locate.
         E::InvalidUtf8
         | E::Io(_)
@@ -736,6 +752,7 @@ pub(crate) fn detail_of(error: &EdifactError) -> Option<Detail<'_>> {
         | E::AmbiguousDataElement { .. }
         | E::SegmentLayoutMismatch { .. }
         | E::RepetitionSeparatorNotDeclared
+        | E::ReleaseCharacterNotDeclared { .. }
         | E::NonFiniteNumber { .. }
         | E::CharacterRepertoireMismatch { .. }
         // Caller configuration of a `CONTRL`, not a fault of the subject.
@@ -1010,7 +1027,6 @@ pub(crate) fn element_position(
     at: usize,
     ssa: &ServiceStringAdvice,
 ) -> (Option<u32>, Option<u32>) {
-    let repetition = ssa.is_repetition_active().then_some(ssa.repetition_sep);
     let mut element = 1usize;
     let mut component = 1usize;
     let mut composite = false;
@@ -1018,7 +1034,7 @@ pub(crate) fn element_position(
     let mut i = 0usize;
     while i < upto {
         let b = segment[i];
-        if b == ssa.release_char {
+        if Some(b) == ssa.release_char {
             i += 2;
             continue;
         }
@@ -1032,7 +1048,7 @@ pub(crate) fn element_position(
         } else if b == ssa.component_sep {
             component += 1;
             composite = true;
-        } else if Some(b) == repetition {
+        } else if Some(b) == ssa.repetition_sep {
             component = 1;
         }
         i += 1;
@@ -1042,7 +1058,7 @@ pub(crate) fn element_position(
     let mut j = i.max(upto);
     while j < segment.len() {
         let b = segment[j];
-        if b == ssa.release_char {
+        if Some(b) == ssa.release_char {
             j += 2;
             continue;
         }

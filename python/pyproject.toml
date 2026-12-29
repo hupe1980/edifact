@@ -6,13 +6,13 @@ build-backend = "maturin"
 name = "edifact"
 # Maturin resolves the Python README when building a wheel from the sdist.
 dynamic = ["version", "readme"]
-description = "Parse, validate, acknowledge and build UN/EDIFACT interchanges: a strict ISO 9735 engine in Rust."
+description = "EDIFACT parser, validator and writer (ISO 9735) with CONTRL acknowledgements: a strict, fast engine in Rust."
 requires-python = ">=3.11"
 license = "MIT OR Apache-2.0"
 # Copies of the repository's files (`just python` checks they are identical).
 license-files = ["licenses/*"]
 authors = [{ name = "hupe1980" }]
-keywords = ["edifact", "edi", "iso 9735", "contrl", "parser", "b2b"]
+keywords = ["edifact", "un/edifact", "edi", "iso 9735", "contrl", "parser", "b2b"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -23,6 +23,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Rust",
+    "Topic :: Communications",
     "Topic :: Office/Business",
     "Topic :: Software Development :: Libraries",
     "Typing :: Typed",

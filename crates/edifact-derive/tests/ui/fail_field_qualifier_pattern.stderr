@@ -1,0 +1,5 @@
+error: field `parties`: a field's qualifier is one code; put a `*` pattern on the segment struct
+  --> tests/ui/fail_field_qualifier_pattern.rs:11:15
+   |
+11 |     #[edifact(qualifier = "M*")]
+   |               ^^^^^^^^^

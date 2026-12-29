@@ -14,6 +14,14 @@ pub(crate) fn escape_control(text: &str) -> EscapeControl<'_> {
     EscapeControl(text)
 }
 
+/// ` element 1 component 2`, as far as the position is known.
+fn at_element(element: Option<usize>, component: Option<usize>) -> String {
+    let part = |name: &str, index: Option<usize>| {
+        index.map_or_else(String::new, |i| format!(" {name} {i}"))
+    };
+    part("element", element) + &part("component", component)
+}
+
 /// `" at byte offset N"` when the error carries an input position, nothing
 /// when it does not (the writer and caller-data paths).
 pub(crate) fn at_offset(offset: Option<usize>) -> AtOffset {
@@ -370,9 +378,9 @@ pub enum EdifactError {
         /// Zero-based element index of the composite.
         element_index: usize,
         /// Expected component count.
-        expected: u8,
+        expected: usize,
         /// Actual component count found.
-        actual: u8,
+        actual: usize,
         /// Byte range of the offending composite element.
         span: Span,
     },
@@ -382,7 +390,7 @@ pub enum EdifactError {
     /// The value appears in a field that should contain a code from a specific code list,
     /// but the value is not in that code list.
     #[error(
-        "segment {tag} element {element_index}: '{value}' is not a valid code (code list {code_list})",
+        "segment {tag} element {element_index} component {component_index}: '{value}' is not a valid code (code list {code_list})",
         tag = escape_control(.tag), value = escape_control(.value), code_list = escape_control(.code_list)
     )]
     InvalidCodeValue {
@@ -390,6 +398,8 @@ pub enum EdifactError {
         tag: String,
         /// Zero-based element index containing the invalid code.
         element_index: usize,
+        /// Zero-based component index; `0` for a simple data element.
+        component_index: usize,
         /// Invalid code value observed.
         value: String,
         /// Data element code list identifier.
@@ -449,15 +459,17 @@ pub enum EdifactError {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
-    /// match my_fn() {
-    ///     Err(EdifactError::ValidationErrors { report, .. }) => {
+    /// ```
+    /// use edifact::EdifactError;
+    ///
+    /// fn log(error: &EdifactError) {
+    ///     if let EdifactError::ValidationErrors { report, .. } = error {
     ///         for issue in report.errors() {
-    ///             eprintln!("{}", issue);
+    ///             eprintln!("{issue}");
     ///         }
     ///     }
-    ///     other => { /* ... */ }
     /// }
+    /// # let _ = log;
     /// ```
     #[error("validation failed with {error_count} error(s)")]
     ValidationErrors {
@@ -668,6 +680,18 @@ pub enum EdifactError {
     )]
     RepetitionSeparatorNotDeclared,
 
+    /// A value holds a service character, but the service string advice declares
+    /// no release character to escape it with.
+    ///
+    /// Written as it is, the character would split the value for the receiver.
+    #[error(
+        "cannot write the service character {character:?}: the active service string advice declares no release character"
+    )]
+    ReleaseCharacterNotDeclared {
+        /// The service character inside the value.
+        character: char,
+    },
+
     /// A non-finite float was handed to a numeric serializer.
     ///
     /// ISO 9735-1 §10 admits the ISO 6093 numeric representations — digits, an
@@ -862,7 +886,7 @@ pub enum EdifactError {
         /// Zero-based element index.
         element_index: usize,
         /// Maximum occurrences the definition allows.
-        max: u8,
+        max: u32,
         /// Occurrences actually present.
         actual: usize,
         /// Byte range of the offending element.
@@ -1244,6 +1268,22 @@ pub enum EdifactError {
         reason: &'static str,
     },
 
+    /// A segment, group, data element or component is present that the
+    /// implementation guide does not use here (status `N`).
+    ///
+    /// Raised by [`Guide::check`][crate::guide::Guide::check].
+    #[error("segment {tag}{at}: present, but not used here", tag = escape_control(.tag), at = at_element(*.element_index, *.component_index))]
+    NotUsed {
+        /// Segment tag; a group's trigger tag.
+        tag: String,
+        /// Zero-based element index; `None` when the whole segment is meant.
+        element_index: Option<usize>,
+        /// Zero-based component index; `None` when the whole element is meant.
+        component_index: Option<usize>,
+        /// Byte span of what is present.
+        span: Span,
+    },
+
     /// A [`crate::Writer`] refused to write after an earlier failure.
     ///
     /// The sink may end in a partial segment or an unclosed message, so
@@ -1389,6 +1429,8 @@ impl EdifactError {
             Self::InvalidGroupSchema { .. } => "E071",
             Self::WriterPoisoned { .. } => "E072",
             Self::InvalidContrlInput { .. } => "E073",
+            Self::NotUsed { .. } => "E074",
+            Self::ReleaseCharacterNotDeclared { .. } => "E075",
         }
     }
 
@@ -1447,6 +1489,7 @@ impl EdifactError {
             | Self::InvalidDateTime { span, .. }
             | Self::EmptyGroup { span, .. }
             | Self::SegmentNotPlaced { span, .. }
+            | Self::NotUsed { span, .. }
             | Self::TooManySegmentOccurrences { span, .. }
             | Self::TooManyGroupOccurrences { span, .. } => Some(span.start),
             Self::MissingRequiredElement { .. }
@@ -1464,6 +1507,7 @@ impl EdifactError {
             | Self::UnknownDataElement { .. }
             | Self::AmbiguousDataElement { .. }
             | Self::RepetitionSeparatorNotDeclared
+            | Self::ReleaseCharacterNotDeclared { .. }
             | Self::NonFiniteNumber { .. }
             | Self::CharacterRepertoireMismatch { .. }
             | Self::UnsupportedCharset { .. }
@@ -1564,6 +1608,9 @@ impl EdifactError {
             Self::RepetitionSeparatorNotDeclared => Some(
                 "Build the writer with Writer::with_una and a ServiceStringAdvice whose repetition_sep is set",
             ),
+            Self::ReleaseCharacterNotDeclared { .. } => Some(
+                "Build the writer with a ServiceStringAdvice whose release_char is set, or remove the character from the value",
+            ),
             Self::CharacterNotInRepertoire { .. } => Some(
                 "Transliterate the value into the declared repertoire, or declare a wider one in UNB S001 (UNOC for Latin-1, UNOY for UTF-8)",
             ),
@@ -1636,6 +1683,9 @@ impl EdifactError {
             Self::InvalidContrlInput { .. } => Some(
                 "Build CONTRL inputs from the subject's own values; a location must fit its level and name a message or group of its subject",
             ),
+            Self::NotUsed { .. } => {
+                Some("Leave out what the implementation guide marks as not used")
+            }
             Self::WriterPoisoned { .. } => Some(
                 "Start a new writer; Writer::into_inner returns the sink with the partial output",
             ),
@@ -1808,11 +1858,13 @@ impl EdifactError {
             Self::InvalidCodeValue {
                 tag,
                 element_index,
+                component_index,
                 value,
                 code_list,
                 ..
             } => Some(Box::new(format!(
-                "Value '{value}' in segment {tag} element {element_index} is not in the \
+                "Value '{value}' in segment {tag} element {element_index} component \
+                     {component_index} is not in the \
                      {code_list} code list. Check the directory for valid codes",
             ))),
             Self::MissingSegment {
@@ -1898,8 +1950,12 @@ impl EdifactError {
                  Look up the definition by the segment's own tag",
             ))),
             Self::RepetitionSeparatorNotDeclared => Some(Box::new(
-                "UNA position 7 holds the space \"not used\" sentinel, so repeating data \
-                 elements cannot be expressed. Use Writer::with_una with a repetition_sep",
+                "No repetition separator is declared, so repeating data elements cannot be \
+                 expressed. Use Writer::with_una with a repetition_sep",
+            )),
+            Self::ReleaseCharacterNotDeclared { .. } => Some(Box::new(
+                "No release character is declared, so a service character inside a value \
+                 cannot be expressed. Use a ServiceStringAdvice with a release_char",
             )),
             Self::CharacterNotInRepertoire {
                 charset,
@@ -2102,6 +2158,10 @@ impl EdifactError {
             } => Some(Box::new(format!(
                 "CONTRL input {data_element} cannot be {value:?}: {reason}. Nothing was rendered",
             ))),
+            Self::NotUsed { tag, .. } => Some(Box::new(format!(
+                "The implementation guide marks this part of {tag} as not used; leave it out",
+                tag = escape_control(tag)
+            ))),
             Self::WriterPoisoned { .. } => Some(Box::new(
                 "The output is incomplete and must not be sent. Close every message with \
                  MessageWriter::finish(); after a failed write start a new Writer \
@@ -2209,6 +2269,7 @@ mod tests {
         let err = EdifactError::InvalidCodeValue {
             tag: "BGM".to_owned(),
             element_index: 0,
+            component_index: 0,
             value: "X".to_owned(),
             code_list: "1001".to_owned(),
             span: Span::new(0, 9),
@@ -2469,6 +2530,8 @@ mod tests {
             E::InvalidContrlInput { .. } => 65,
             E::UnsupportedCharacterEncoding { .. } => 66,
             E::RepertoireNotInSyntaxVersion { .. } => 67,
+            E::NotUsed { .. } => 68,
+            E::ReleaseCharacterNotDeclared { .. } => 69,
         }
     }
 
@@ -2529,6 +2592,7 @@ mod tests {
             E::InvalidCodeValue {
                 tag: h(),
                 element_index: 1,
+                component_index: 0,
                 value: h(),
                 code_list: h(),
                 span: Span::new(0, 1),
@@ -2591,6 +2655,9 @@ mod tests {
                 offset: 1,
             },
             E::RepetitionSeparatorNotDeclared,
+            E::ReleaseCharacterNotDeclared {
+                character: '\u{1b}',
+            },
             E::NonFiniteNumber { value: h() },
             E::CharacterNotInRepertoire {
                 charset: "x",
@@ -2747,6 +2814,12 @@ mod tests {
                 reason: "x",
             },
             E::WriterPoisoned { reason: "x" },
+            E::NotUsed {
+                tag: h(),
+                element_index: Some(0),
+                component_index: Some(0),
+                span: Span::new(1, 2),
+            },
             E::InvalidContrlInput {
                 data_element: "x",
                 value: h(),

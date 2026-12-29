@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Derive macros for the edifact crate: typed EDIFACT segments, composites and messages"
+description = "Derive macros for the edifact crate: typed EDIFACT segments, composites, groups and messages"
 readme = "../../README.md"
 repository = "https://github.com/hupe1980/edifact"
 homepage = "https://hupe1980.github.io/edifact/"
@@ -23,6 +23,9 @@ proc-macro2 = { workspace = true }
 
 [dev-dependencies]
 trybuild = { workspace = true }
+# The UI suite compiles against the crate the macros generate code for. Path
+# only: cargo leaves it out of the published manifest.
+edifact = { path = "../edifact" }
 
 [package.metadata.docs.rs]
 all-features = true

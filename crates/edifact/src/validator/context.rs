@@ -53,25 +53,25 @@ pub(super) struct LayeredValidator {
 ///
 /// # Example — building a context
 ///
-/// ```rust,ignore
+/// ```
+/// # let segments: Vec<_> = edifact::from_bytes(b"UNH+1+ORDERS:D:96A:UN'BGM+220'LIN+1'UNT+4+1'")
+/// #     .collect::<Result<_, _>>()?;
 /// use std::sync::{Arc, LazyLock};
-/// use edifact::{ProfileRulePack, ValidationContext, ValidationLayer};
+/// use edifact::{ProfileRulePack, ValidationContext};
 ///
-/// static ORDERS_PACK: LazyLock<Arc<ProfileRulePack>> = LazyLock::new(|| {
+/// static ORDERS: LazyLock<Arc<ProfileRulePack>> = LazyLock::new(|| {
 ///     Arc::new(
 ///         ProfileRulePack::new("ORDERS-MIG-5.5")
 ///             .for_message_type("ORDERS")
-///             .require_segment("BGM", "MIG-BGM-M")
-///             .require_segment_in_group("SG2", "NAD", "SG2-NAD-M"),
+///             .require_segment("BGM", "MIG-BGM-M"),
 ///     )
 /// });
 ///
 /// let ctx = ValidationContext::builder()
-///     .with_envelope_validation()
-///     .with_profile_pack_arc(Arc::clone(&*ORDERS_PACK))
+///     .with_profile_pack_arc(Arc::clone(&ORDERS))
 ///     .build();
-///
-/// let report = ctx.validate(&segments);
+/// assert!(!ctx.validate(&segments).has_errors());
+/// # Ok::<(), edifact::EdifactError>(())
 /// ```
 pub struct ValidationContext {
     pub(super) validators: Vec<LayeredValidator>,
@@ -286,25 +286,21 @@ impl ValidationContextBuilder {
     /// storage (`LazyLock`, `OnceLock`) and reuses them across many validation calls.
     ///
     /// # Example
-    ///
-    /// ```rust,ignore
-    /// use std::sync::{Arc, LazyLock};
-    /// use edifact::{ProfileRulePack, ValidationContext};
-    ///
-    /// static PACK: LazyLock<Arc<ProfileRulePack>> = LazyLock::new(|| {
-    ///     Arc::new(ProfileRulePack::new("MIG").require_segment("BGM", "MIG-BGM-M"))
-    /// });
-    ///
-    /// let ctx = ValidationContext::builder()
-    ///     .with_profile_pack_arc(Arc::clone(&*PACK))
-    ///     .build();
-    /// ```
     pub fn with_profile_pack_arc(mut self, pack: std::sync::Arc<ProfileRulePack>) -> Self {
         self.inner.validators.push(LayeredValidator {
             layer: ValidationLayer::Profile,
             validator: Box::new(pack),
         });
         self
+    }
+
+    /// Check messages against an implementation guide in the profile layer.
+    ///
+    /// Shorthand for [`with_validator`](Self::with_validator) with
+    /// [`ValidationLayer::Profile`]. Messages the guide does not
+    /// [match](crate::guide::Guide::matches) are not checked.
+    pub fn with_guide(self, guide: crate::guide::Guide) -> Self {
+        self.with_validator(ValidationLayer::Profile, guide)
     }
 
     /// Unconditionally append `issue` to every report produced by this context.
@@ -355,18 +351,20 @@ impl ValidationContext {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
-    /// use edifact::{group_segments_indexed, ValidationContext};
-    /// use edifact::group::GroupDef;
+    /// ```
+    /// # let segments: Vec<_> = edifact::from_bytes(b"UNH+1+ORDERS:D:96A:UN'BGM+220'LIN+1'UNT+4+1'")
+    /// #     .collect::<Result<_, _>>()?;
+    /// use edifact::group::{GroupDef, group_segments_indexed};
+    /// use edifact::{ProfileRulePack, ValidationContext};
     ///
-    /// static SCHEMA: &[GroupDef] = &[GroupDef::new("SG5", "LOC")];
+    /// static SCHEMA: &[GroupDef] = &[GroupDef::new("SG5", "LIN")];
     ///
-    /// let tree = group_segments_indexed(&segments, SCHEMA, "ROOT");
-    /// let pack = ProfileRulePack::new("PROFILE")
-    ///     .require_segment_in_group("SG5", "DTM", "SG5-DTM-M");
+    /// let pack = ProfileRulePack::new("PROFILE").require_segment_in_group("SG5", "DTM", "SG5-DTM-M");
     /// let ctx = ValidationContext::builder().with_profile_pack(pack).build();
-    ///
+    /// let tree = group_segments_indexed(&segments, SCHEMA, "ROOT");
     /// let report = ctx.validate_grouped(&tree, &segments);
+    /// assert_eq!(report.errors()[0].rule_id(), Some("SG5-DTM-M"));
+    /// # Ok::<(), edifact::EdifactError>(())
     /// ```
     pub fn validate_grouped(
         &self,
@@ -394,7 +392,25 @@ impl ValidationContext {
             &base_ctx
         };
         self.run_group_pass(root, segments, &mut report, group_ctx);
+        self.stamp_message_ref(&mut report);
         report
+    }
+
+    /// Give every issue without a message reference the context's.
+    fn stamp_message_ref(&self, report: &mut ValidationReport) {
+        let Some(reference) = &self.message_ref else {
+            return;
+        };
+        for issue in report
+            .errors
+            .iter_mut()
+            .chain(report.warnings.iter_mut())
+            .chain(report.infos.iter_mut())
+        {
+            if issue.message_ref.is_none() {
+                issue.message_ref = Some(reference.clone());
+            }
+        }
     }
 
     /// Phase-2 group pass: call `validate_group_batch` on each enabled validator.
@@ -429,9 +445,8 @@ impl ValidationContext {
 
     /// Execute validators with per-call typed metadata.
     ///
-    /// `message_type` is set to `None` here; the concrete validation method
-    /// (`validate_with_context`) re-extracts the message type from the `UNH`
-    /// segment, so there is no information loss.
+    /// The rule context's message type is that of the `UNH`, or the one set with
+    /// [`with_message_type`](ValidationContextBuilder::with_message_type) when there is none.
     pub fn validate_with<T: Any + Send + Sync>(
         &self,
         segments: &[Segment<'_>],
@@ -440,7 +455,7 @@ impl ValidationContext {
         let ctx = ValidationRuleContext {
             metadata: Some(value as &(dyn Any + Send + Sync)),
             message_ref: self.message_ref.as_deref(),
-            message_type: None,
+            message_type: self.message_type.as_deref(),
         };
         self.validate_with_context(segments, &ctx)
     }
@@ -451,12 +466,12 @@ impl ValidationContext {
             .map(|arc| ValidationRuleContext {
                 metadata: Some(arc.as_ref() as &(dyn Any + Send + Sync)),
                 message_ref: self.message_ref.as_deref(),
-                message_type: None,
+                message_type: self.message_type.as_deref(),
             })
             .unwrap_or_else(|| ValidationRuleContext {
                 metadata: None,
                 message_ref: self.message_ref.as_deref(),
-                message_type: None,
+                message_type: self.message_type.as_deref(),
             })
     }
 
@@ -527,18 +542,7 @@ impl ValidationContext {
             drop_envelope_duplicates(&mut report);
         }
 
-        if let Some(ref msg_ref) = self.message_ref {
-            for issue in report
-                .errors
-                .iter_mut()
-                .chain(report.warnings.iter_mut())
-                .chain(report.infos.iter_mut())
-            {
-                if issue.message_ref.is_none() {
-                    issue.message_ref = Some(msg_ref.clone());
-                }
-            }
-        }
+        self.stamp_message_ref(&mut report);
         // Append static advisory issues unconditionally.
         for issue in &self.static_issues {
             match issue.severity {
@@ -575,15 +579,19 @@ impl ValidationContext {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
-    /// let base_ctx = ValidationContext::builder()
-    ///     .with_profile_pack(mig_pack)
-    ///     .build();
+    /// ```
+    /// # let segments: Vec<_> = edifact::from_bytes(b"UNH+1+ORDERS:D:96A:UN'BGM+220'LIN+1'UNT+4+1'")
+    /// #     .collect::<Result<_, _>>()?;
+    /// use edifact::{ProfileRulePack, ValidationContext};
     ///
-    /// for (ref_no, message_segments) in messages {
-    ///     let child = base_ctx.fork_with_message_ref(&ref_no);
-    ///     let report = child.validate(&message_segments);
+    /// let base = ValidationContext::builder()
+    ///     .with_profile_pack(ProfileRulePack::new("ORDERS").require_segment("DTM", "DTM-M"))
+    ///     .build();
+    /// for reference in ["1", "2"] {
+    ///     let report = base.fork_with_message_ref(reference).validate(&segments);
+    ///     assert_eq!(report.errors()[0].message_ref(), Some(reference));
     /// }
+    /// # Ok::<(), edifact::EdifactError>(())
     /// ```
     pub fn fork_with_message_ref(&self, message_ref: impl Into<String>) -> Self {
         let validators: Vec<LayeredValidator> = self

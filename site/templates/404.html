@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+
+{% block structured_data %}<meta name="robots" content="noindex">{% endblock %}
+
+{% block content %}
+<section class="wrap docs-body">
+  <h1>Page not found</h1>
+  <p>Start at the <a href="{{ get_url(path='@/docs/_index.md') }}">documentation</a>
+  or the <a href="{{ get_url(path='@/_index.md') }}">home page</a>.</p>
+</section>
+{% endblock %}

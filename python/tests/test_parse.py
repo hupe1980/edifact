@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -137,9 +138,7 @@ def test_header_is_typed() -> None:
     assert header is not None
     assert (header.sender, header.recipient, header.control_ref) == ("SENDER", "RECEIVER", "IC1")
     assert (header.charset, header.syntax_version) == ("UNOC", 3)
-    with pytest.raises(ValueError, match="century"):
-        header.prepared()
-    assert header.prepared(20).isoformat() == "2026-01-01T09:00:00"
+    assert header.prepared == datetime(2026, 1, 1, 9, 0)
     assert edifact.parse(b"BGM+220'").header is None
 
 
@@ -207,8 +206,12 @@ class _Endless(io.RawIOBase):
 
 def test_default_limits_stop_endless_streams() -> None:
     with pytest.raises(edifact.LimitError) as caught:
-        list(edifact.iter_segments(io.BufferedReader(_Endless(b"", b" "))))
+        list(edifact.iter_segments(io.BufferedReader(_Endless(b"", b" ")), decode=False))
     assert (caught.value.code, caught.value.offset) == ("E036", edifact.Limits().max_input_bytes)
+    limits = edifact.Limits(max_input_bytes=1 << 20)
+    with pytest.raises(edifact.LimitError) as caught:
+        list(edifact.iter_segments(io.BufferedReader(_Endless(b"", b" ")), limits=limits))
+    assert (caught.value.code, caught.value.offset) == ("E036", 1 << 20)
     with pytest.raises(edifact.LimitError) as caught:
         list(edifact.iter_messages(io.BufferedReader(_Endless(b"BGM+", b"A"))))
     assert caught.value.code == "E020"
@@ -229,9 +232,9 @@ def test_line_breaks_and_controls_are_escaped_on_one_line() -> None:
 def test_decode_reads_the_declared_charset() -> None:
     latin1 = b"UNB+UNOC:3+S+R+260101:0900+IC1'BGM+caf\xe9'"
     with pytest.raises(edifact.ParseError):
-        edifact.parse(latin1)
-    assert edifact.parse(latin1, decode=True)[1][0] == "café"
-    assert [s[0] for s in edifact.iter_segments(io.BytesIO(latin1), decode=True)][1] == "café"
+        edifact.parse(latin1, decode=False)
+    assert edifact.parse(latin1)[1][0] == "café"
+    assert [s[0] for s in edifact.iter_segments(io.BytesIO(latin1))][1] == "café"
 
 
 def test_streams_equal_the_whole_parse(tmp_path: Path) -> None:
@@ -280,7 +283,7 @@ def test_reprs_are_escaped() -> None:
 
 def test_de_0133_utf_8_is_decoded_and_an_unknown_encoding_refused() -> None:
     data = "UNB+UNOC:4::7+S+R+20260101:0900+1'NAD+BY+Müller'UNZ+0+1'".encode()
-    assert edifact.parse(data, decode=True)[1].element(1) is not None
+    assert edifact.parse(data)[1].element(1) is not None
     with pytest.raises(edifact.EdifactError) as caught:
-        edifact.parse(b"UNB+UNOY:4::5+S+R+20260101:0900+1'UNZ+0+1'", decode=True)
+        edifact.parse(b"UNB+UNOY:4::5+S+R+20260101:0900+1'UNZ+0+1'")
     assert caught.value.code == "E062"

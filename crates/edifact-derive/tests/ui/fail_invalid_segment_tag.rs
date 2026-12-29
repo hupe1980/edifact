@@ -1,18 +1,10 @@
-#[path = "support.rs"]
-mod support;
-
-pub use support::edifact::{
-    Element, EdifactDeserialize, EdifactError, EdifactEvent, EdifactSegmentTag,
-    EdifactSerialize, EventEmitter, Segment, SegmentSliceExt};
-
-extern crate self as edifact;
-
-use edifact_derive::EdifactDeserialize as DeriveEdifactDeserialize;
+use edifact::EdifactDeserialize;
 
 // lowercase tag — must be rejected at compile time
-#[derive(DeriveEdifactDeserialize)]
+#[derive(EdifactDeserialize)]
 #[edifact(segment = "bgm")]
 struct LowercaseTag {
-    reference: String}
+    reference: String,
+}
 
 fn main() {}

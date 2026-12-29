@@ -1,13 +1,14 @@
 +++
 title = "Writing"
-description = "Serialize segments back to the EDIFACT wire format with Writer, automatic delimiter escaping, custom UNA service strings, and repeating data elements."
+description = "Write EDIFACT interchanges and messages with computed UNT and UNZ counts, automatic escaping, custom UNA and repeating elements."
 weight = 40
+
+[extra]
+seo_title = "Write EDIFACT in Rust: interchanges, messages, escaping"
 +++
 
 Produce EDIFACT from typed structs, segments or runtime values; build messages
 and interchanges with computed counts.
-
----
 
 ## Overview of write APIs
 
@@ -50,7 +51,7 @@ reaches the sink; the writer stays usable:
 |---|---|
 | A tag that is not three ASCII uppercase letters | `InvalidSegmentTag` |
 | A repeating data element with no repetition separator declared | `RepetitionSeparatorNotDeclared` (`E037`) |
-| A header whose repertoire differs from the bound `Charset`'s | `CharacterRepertoireMismatch` |
+| A header whose encoding differs from the bound one | `CharacterRepertoireMismatch` |
 | A raw `UNB` or `UNZ` inside an interchange opened by `begin_interchange` | `InvalidEventSequence` |
 | An invalid header, a second `begin_interchange`, an `end_interchange` with nothing to close | see [Writing a full interchange](#writing-a-full-interchange) |
 
@@ -64,11 +65,9 @@ let err = writer.write_simple("bgm", &["220"]).unwrap_err();
 assert!(matches!(err, EdifactError::InvalidSegmentTag { offset: None, .. }));
 ```
 
-Any other error — a failed write, a value the bound `Charset` cannot encode —
+Any other error — a failed write, a value the bound encoding cannot carry —
 can leave a partial segment in the sink, so it **poisons** the writer (see
 [Message guard and poisoning](#message-guard-and-poisoning)).
-
----
 
 ## Serialize a typed struct
 
@@ -130,8 +129,6 @@ assert_eq!(out, "BGM+220+PO-4711'");
 # Ok::<(), edifact::EdifactError>(())
 ```
 
----
-
 ## Round-trip: parse then write
 
 ```rust
@@ -147,8 +144,6 @@ assert_eq!(output, b"BGM+220+PO-4711+9'NAD+BY+4000001::9'");
 
 `segments_to_bytes` writes default delimiters and no `UNA`; use
 `Writer::with_una` to keep a custom service string.
-
----
 
 ## Streaming writer
 
@@ -207,8 +202,6 @@ assert_eq!(edifact::segments_to_bytes(&segments)?, w.finish()?);
 `MessageBuilder` refuses what `Writer` refuses (`E006`, `E037`, `E038` under
 `with_charset`) before appending; `finish()` refuses a message without a body
 (`E043`).
-
----
 
 ## `write_elements` — mixed simple and composite elements
 
@@ -281,8 +274,6 @@ assert_eq!(String::from_utf8(buf).unwrap(), "NAD+MS+ACME?:INC'");
 `write_composites`, `write_elements`, `write_segment`); each segment counts
 into `UNT` DE 0074.
 
----
-
 ## `write_simple` and `write_composites` — runtime string data
 
 Both avoid building `Segment` values. `write_simple` takes one value per data
@@ -322,8 +313,6 @@ assert_eq!(buf, b"DTM+137:20240101:102'RFF+ON:PO-4711'".to_vec());
 # Ok::<(), edifact::EdifactError>(())
 ```
 
----
-
 ## Custom delimiters and UNA
 
 `Writer::with_una` writes a `UNA` header and then uses those delimiters:
@@ -335,8 +324,8 @@ let ssa = ServiceStringAdvice {
     component_sep: b';',
     element_sep:   b'|',
     decimal_mark:  b'.',
-    release_char:  b'?',
-    repetition_sep: b' ',   // 0x20 = 'not used'
+    release_char:  Some(b'?'),
+    repetition_sep: None,   // not used: a space in the UNA
     segment_term:  b'!',
 };
 
@@ -355,16 +344,16 @@ assert_eq!(text, "UNA;|.? !BGM|220|PO-4711|9!");
 ### Delimiters without a `UNA`
 
 A version 4 interchange declares `*` through `UNB` S001 DE 0002, not a `UNA`.
-Declare the delimiters to the writer without emitting one:
+The writer follows: once it has written such a `UNB`, `*` separates repetitions
+and is escaped in values.
 
 ```rust
-use edifact::{ServiceStringAdvice, SyntaxVersion, Writer, from_bytes};
+use edifact::{Writer, from_bytes};
 
 let input = b"UNB+UNOC:4+S+R+260101:0900+I'RFF+ON:1*ON:2'UNZ+0+I'";
 let segments: Vec<_> = from_bytes(input).collect::<Result<Vec<_>, _>>()?;
 
-let ssa = ServiceStringAdvice::for_syntax_version(Some(SyntaxVersion::V4));
-let mut writer = Writer::with_service_string_advice(Vec::new(), ssa)?;
+let mut writer = Writer::new(Vec::new());
 for segment in &segments {
     writer.write_segment(segment)?;
 }
@@ -373,7 +362,8 @@ assert_eq!(writer.finish()?, input.to_vec());
 # Ok::<(), edifact::EdifactError>(())
 ```
 
----
+A fragment without a `UNB` needs the delimiters named:
+`Writer::with_service_string_advice(w, ServiceStringAdvice::for_syntax_version(Some(SyntaxVersion::V4)))`.
 
 ## Repeating data elements
 
@@ -383,7 +373,7 @@ repetition separator:
 ```rust
 use edifact::{Element, Segment, ServiceStringAdvice, Writer};
 
-let ssa = ServiceStringAdvice { repetition_sep: b'*', ..Default::default() };
+let ssa = ServiceStringAdvice { repetition_sep: Some(b'*'), ..Default::default() };
 let mut buf: Vec<u8> = Vec::new();
 {
     let mut writer = Writer::with_una(&mut buf, ssa)?;
@@ -421,8 +411,6 @@ assert_eq!(emitter.finish()?, b"UNA:+.?*'RFF+ON:1*ON:2'".to_vec());
 ```
 
 The same `E037` refusal applies.
-
----
 
 ## Character repertoires
 
@@ -462,8 +450,6 @@ For interchange text held as a `str`, `encode_interchange` returns the bytes
 its `UNB` declares. See [Character Sets](@/docs/character-sets.md) for the
 repertoires, the read side and repertoire validation.
 
----
-
 ## Escape handling
 
 `Writer` escapes every active delimiter inside a value; never pre-escape:
@@ -490,8 +476,6 @@ Escaped: the segment terminator, element and component separators, the release
 character, and the repetition separator when one is active. A space "not used"
 repetition slot is never escaped.
 
----
-
 ## Event-based writing (`WriterEmitter`)
 
 `WriterEmitter` streams `EdifactSerialize` output to a `Write` sink:
@@ -516,8 +500,6 @@ let _sink = emitter.finish()?;
 
 It allocates nothing per event and keeps no buffer; wrap a file or socket in
 `BufWriter`.
-
----
 
 ## Writing a full interchange
 
@@ -546,7 +528,7 @@ defaults. No message is `E042`; a header value too long for the version is its
 representation finding (`E049` for a 15-character control reference).
 
 The streaming form: `begin_interchange` validates the header, binds an unbound
-writer to its repertoire and writes `UNB`; the writer counts messages (or raw
+writer to its encoding and writes `UNB`; the writer counts messages (or raw
 `UNG`s) and `end_interchange()` writes `UNZ`:
 
 ```rust
@@ -578,7 +560,7 @@ assert_eq!(
 | `begin_interchange` while one is open; `end_interchange` with none open or inside a message | `E024` |
 | A header value missing, of the wrong class or length for its version | `E008`, `E021`, `E048`–`E050` |
 | A two-digit year under version 4 | `E060` |
-| A writer bound to another repertoire | `E041` |
+| A writer bound to another encoding | `E041` |
 | Versions 1–3 with an active repetition separator | `E007` |
 | No message; grouped and ungrouped messages mixed; a count too long for DE 0036 | `E042`, `E052`, `E049` |
 | A raw `UNE` whose DE 0060 is not its group's message count | `E054` |
@@ -656,8 +638,6 @@ assert!(partial.ends_with(b"BGM+220+PO-4711+9'"));
 `WriterEmitter` follows the same rules per event, and its `finish()` returns
 `InvalidEventSequence` while a segment is open; `WriterEmitter::into_inner`
 returns the sink.
-
----
 
 ## Next steps
 

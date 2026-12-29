@@ -1,7 +1,10 @@
 +++
 title = "Diagnostics"
-description = "Render EDIFACT errors and validation findings with miette: stable codes, help text, and source spans underlined."
+description = "Render EDIFACT errors and validation findings with miette: stable codes, help text and the faulty bytes underlined."
 weight = 90
+
+[extra]
+seo_title = "Readable EDIFACT errors with miette"
 +++
 
 The opt-in `diagnostics` feature implements

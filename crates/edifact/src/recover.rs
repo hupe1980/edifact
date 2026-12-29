@@ -334,7 +334,11 @@ impl<'a> RecoveringScan<'a> {
         let config = *config;
         // Delimiters are resolved exactly as `from_bytes_with_config` resolves
         // them, including refusing a malformed UNA even under an override.
-        let discovered = ServiceStringAdvice::discover(input, config.reader.max_segment_bytes);
+        let discovered = config
+            .reader
+            .service_string_advice
+            .map_or(Ok(()), |ssa| ssa.checked().map(drop))
+            .and_then(|()| ServiceStringAdvice::discover(input, config.reader.max_segment_bytes));
         let mut scan = Self {
             input,
             ssa: config
@@ -644,7 +648,6 @@ fn raw_component(
     element: usize,
     component: usize,
 ) -> Option<String> {
-    let repetition = ssa.is_repetition_active().then_some(ssa.repetition_sep);
     // Position 0 is the tag; data element `element` is position `element + 1`.
     let wanted = element + 1;
     let mut position = 0usize;
@@ -655,7 +658,7 @@ fn raw_component(
     while i < segment.len() {
         let b = segment[i];
         let collecting = position == wanted && comp == component && first_occurrence;
-        if b == ssa.release_char {
+        if Some(b) == ssa.release_char {
             if let Some(&escaped) = segment.get(i + 1)
                 && collecting
             {
@@ -676,7 +679,7 @@ fn raw_component(
             first_occurrence = true;
         } else if b == ssa.component_sep {
             comp += 1;
-        } else if Some(b) == repetition {
+        } else if Some(b) == ssa.repetition_sep {
             first_occurrence = false;
         } else if collecting {
             out.push(b);
@@ -709,15 +712,20 @@ pub struct InterchangeAddress {
     syntax_version: String,
     sender_id: String,
     sender_qualifier: String,
+    sender_internal_id: String,
+    sender_internal_sub_id: String,
     recipient_id: String,
     recipient_qualifier: String,
+    recipient_internal_id: String,
+    recipient_internal_sub_id: String,
     control_ref: String,
 }
 
 impl InterchangeAddress {
     /// The address of an interchange, checked against ISO 9735-2: sender and
     /// recipient ids (DE 0004/0010) `an..35`, their qualifiers (DE 0007)
-    /// `an..4`, the control reference (DE 0020) `an..14`, none empty.
+    /// `an..4`, their internal ids and sub-ids (DE 0008/0014, DE 0042/0046)
+    /// `an..35`, the control reference (DE 0020) `an..14`, none empty.
     ///
     /// ```
     /// use edifact::{Charset, InterchangeAddress, Party, SyntaxVersion};
@@ -751,14 +759,22 @@ impl InterchangeAddress {
             syntax_version: syntax_version.code().to_owned(),
             sender_id: sender.id,
             sender_qualifier: sender.qualifier.unwrap_or_default(),
+            sender_internal_id: sender.internal_id.unwrap_or_default(),
+            sender_internal_sub_id: sender.internal_sub_id.unwrap_or_default(),
             recipient_id: recipient.id,
             recipient_qualifier: recipient.qualifier.unwrap_or_default(),
+            recipient_internal_id: recipient.internal_id.unwrap_or_default(),
+            recipient_internal_sub_id: recipient.internal_sub_id.unwrap_or_default(),
             control_ref: control_ref.into(),
         };
         check("0004", &address.sender_id, 35)?;
         check_optional("0007", &address.sender_qualifier, 4)?;
+        check_optional("0008", &address.sender_internal_id, 35)?;
+        check_optional("0042", &address.sender_internal_sub_id, 35)?;
         check("0010", &address.recipient_id, 35)?;
         check_optional("0007", &address.recipient_qualifier, 4)?;
+        check_optional("0014", &address.recipient_internal_id, 35)?;
+        check_optional("0046", &address.recipient_internal_sub_id, 35)?;
         check("0020", &address.control_ref, 14)?;
         Ok(address)
     }
@@ -766,15 +782,40 @@ impl InterchangeAddress {
     /// The address of a parsed or built header, unchecked: a header carries
     /// what the partner sent.
     pub(crate) fn of_header(header: &crate::InterchangeHeader) -> Self {
+        let text = |value: &Option<String>| value.clone().unwrap_or_default();
         Self {
             syntax_identifier: header.charset.syntax_identifier().to_owned(),
             syntax_version: header.syntax_version.code().to_owned(),
             sender_id: header.sender.id.clone(),
-            sender_qualifier: header.sender.qualifier.clone().unwrap_or_default(),
+            sender_qualifier: text(&header.sender.qualifier),
+            sender_internal_id: text(&header.sender.internal_id),
+            sender_internal_sub_id: text(&header.sender.internal_sub_id),
             recipient_id: header.recipient.id.clone(),
-            recipient_qualifier: header.recipient.qualifier.clone().unwrap_or_default(),
+            recipient_qualifier: text(&header.recipient.qualifier),
+            recipient_internal_id: text(&header.recipient.internal_id),
+            recipient_internal_sub_id: text(&header.recipient.internal_sub_id),
             control_ref: header.control_ref.clone(),
         }
+    }
+
+    /// S002 as its four components.
+    pub(crate) fn sender(&self) -> [&str; 4] {
+        [
+            &self.sender_id,
+            &self.sender_qualifier,
+            &self.sender_internal_id,
+            &self.sender_internal_sub_id,
+        ]
+    }
+
+    /// S003 as its four components.
+    pub(crate) fn recipient(&self) -> [&str; 4] {
+        [
+            &self.recipient_id,
+            &self.recipient_qualifier,
+            &self.recipient_internal_id,
+            &self.recipient_internal_sub_id,
+        ]
     }
 
     /// `UNB` S001 DE 0001, e.g. `UNOC`; empty when unreadable.
@@ -801,6 +842,18 @@ impl InterchangeAddress {
         &self.sender_qualifier
     }
 
+    /// `UNB` S002 DE 0008 — the sender's internal identification; empty when absent.
+    #[must_use]
+    pub fn sender_internal_id(&self) -> &str {
+        &self.sender_internal_id
+    }
+
+    /// `UNB` S002 DE 0042 — the sender's internal sub-identification; empty when absent.
+    #[must_use]
+    pub fn sender_internal_sub_id(&self) -> &str {
+        &self.sender_internal_sub_id
+    }
+
     /// `UNB` S003 DE 0010 — the interchange recipient.
     #[must_use]
     pub fn recipient_id(&self) -> &str {
@@ -811,6 +864,18 @@ impl InterchangeAddress {
     #[must_use]
     pub fn recipient_qualifier(&self) -> &str {
         &self.recipient_qualifier
+    }
+
+    /// `UNB` S003 DE 0014 — the recipient's internal identification; empty when absent.
+    #[must_use]
+    pub fn recipient_internal_id(&self) -> &str {
+        &self.recipient_internal_id
+    }
+
+    /// `UNB` S003 DE 0046 — the recipient's internal sub-identification; empty when absent.
+    #[must_use]
+    pub fn recipient_internal_sub_id(&self) -> &str {
+        &self.recipient_internal_sub_id
     }
 
     /// `UNB` DE 0020 — the interchange control reference.
@@ -840,6 +905,8 @@ pub struct MessageIdentity {
     release: String,
     controlling_agency: String,
     association_code: String,
+    code_list_version: String,
+    sub_function: String,
 }
 
 impl MessageIdentity {
@@ -872,6 +939,8 @@ impl MessageIdentity {
             release: release.into(),
             controlling_agency: controlling_agency.into(),
             association_code: String::new(),
+            code_list_version: String::new(),
+            sub_function: String::new(),
         };
         check("0062", &identity.message_ref, 14)?;
         check("0065", &identity.message_type, 6)?;
@@ -890,6 +959,33 @@ impl MessageIdentity {
         let code = code.into();
         check("0057", &code, 6)?;
         self.association_code = code;
+        Ok(self)
+    }
+
+    /// Set the code list directory version number (DE 0110, `an..6`).
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] when `version` is empty or longer than 6.
+    pub fn with_code_list_version(
+        mut self,
+        version: impl Into<String>,
+    ) -> Result<Self, EdifactError> {
+        let version = version.into();
+        check("0110", &version, 6)?;
+        self.code_list_version = version;
+        Ok(self)
+    }
+
+    /// Set the message type sub-function identification (DE 0113, `an..6`).
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::InvalidContrlInput`] when `id` is empty or longer than 6.
+    pub fn with_sub_function(mut self, id: impl Into<String>) -> Result<Self, EdifactError> {
+        let id = id.into();
+        check("0113", &id, 6)?;
+        self.sub_function = id;
         Ok(self)
     }
 
@@ -928,6 +1024,18 @@ impl MessageIdentity {
     pub fn association_code(&self) -> &str {
         &self.association_code
     }
+
+    /// `UNH` S009 DE 0110 — the code list directory version number; empty when absent.
+    #[must_use]
+    pub fn code_list_version(&self) -> &str {
+        &self.code_list_version
+    }
+
+    /// `UNH` S009 DE 0113 — the message type sub-function; empty when absent.
+    #[must_use]
+    pub fn sub_function(&self) -> &str {
+        &self.sub_function
+    }
 }
 
 impl From<&crate::MessageEnvelope> for MessageIdentity {
@@ -939,6 +1047,8 @@ impl From<&crate::MessageEnvelope> for MessageIdentity {
             release: message.release.clone(),
             controlling_agency: message.controlling_agency.clone(),
             association_code: message.association_code.clone(),
+            code_list_version: message.code_list_version.clone().unwrap_or_default(),
+            sub_function: message.message_sub_function.clone().unwrap_or_default(),
         }
     }
 }
@@ -1082,8 +1192,16 @@ struct InterchangeAddressData {
     syntax_version: String,
     sender_id: String,
     sender_qualifier: String,
+    #[serde(default)]
+    sender_internal_id: String,
+    #[serde(default)]
+    sender_internal_sub_id: String,
     recipient_id: String,
     recipient_qualifier: String,
+    #[serde(default)]
+    recipient_internal_id: String,
+    #[serde(default)]
+    recipient_internal_sub_id: String,
     control_ref: String,
 }
 
@@ -1100,8 +1218,12 @@ impl TryFrom<InterchangeAddressData> for InterchangeAddress {
             syntax_version: data.syntax_version,
             sender_id: data.sender_id,
             sender_qualifier: data.sender_qualifier,
+            sender_internal_id: data.sender_internal_id,
+            sender_internal_sub_id: data.sender_internal_sub_id,
             recipient_id: data.recipient_id,
             recipient_qualifier: data.recipient_qualifier,
+            recipient_internal_id: data.recipient_internal_id,
+            recipient_internal_sub_id: data.recipient_internal_sub_id,
             control_ref: data.control_ref,
         })
     }
@@ -1117,6 +1239,10 @@ struct MessageIdentityData {
     release: String,
     controlling_agency: String,
     association_code: String,
+    #[serde(default)]
+    code_list_version: String,
+    #[serde(default)]
+    sub_function: String,
 }
 
 #[cfg(feature = "serde")]
@@ -1133,6 +1259,8 @@ impl TryFrom<MessageIdentityData> for MessageIdentity {
             release: data.release,
             controlling_agency: data.controlling_agency,
             association_code: data.association_code,
+            code_list_version: data.code_list_version,
+            sub_function: data.sub_function,
         })
     }
 }
@@ -1385,19 +1513,34 @@ impl<'a> RecoveredInterchange<'a> {
     /// ```
     #[must_use]
     pub fn locate(&self, error: &EdifactError, message: Option<usize>) -> Option<ContrlLocation> {
-        let detail = detail_of(error)?;
-        let code = SyntaxError::for_error(error);
-        let stable = Some(error.stable_code());
         // One of our own faults: its segment is the anchor.
         if let Some(index) = self
             .items
             .iter()
             .position(|item| item.as_fault().is_some_and(|f| f.error() == error))
         {
-            return Some(place(self.fault_target(index, &detail), code, stable));
+            let detail = detail_of(error)?;
+            return Some(place(
+                self.fault_target(index, &detail),
+                SyntaxError::for_error(error),
+                Some(error.stable_code()),
+            ));
         }
-        let target = self.target(&detail, message);
-        Some(place(target, code, stable))
+        self.locate_foreign(error, message)
+    }
+
+    /// [`locate`](Self::locate) for an error that is none of this scan's faults.
+    fn locate_foreign(
+        &self,
+        error: &EdifactError,
+        message: Option<usize>,
+    ) -> Option<ContrlLocation> {
+        let detail = detail_of(error)?;
+        Some(place(
+            self.target(&detail, message),
+            SyntaxError::for_error(error),
+            Some(error.stable_code()),
+        ))
     }
 
     /// Every fault the bytes show, in wire order: the input for
@@ -1474,7 +1617,7 @@ impl<'a> RecoveredInterchange<'a> {
             .zip(located)
             .filter_map(|(error, at)| {
                 let message = at.and_then(|index| self.message_of(index));
-                let location = self.locate(error, message)?;
+                let location = self.locate_foreign(error, message)?;
                 Some((error.offset().unwrap_or(usize::MAX), location))
             })
             .collect();
@@ -1504,9 +1647,18 @@ impl<'a> RecoveredInterchange<'a> {
     /// The index of the message window holding item `index`.
     fn message_of(&self, index: usize) -> Option<usize> {
         let ordinal = u32::try_from(index).ok()?;
-        self.messages
-            .iter()
-            .position(|w| (w.first..=w.end).contains(&ordinal))
+        // Windows are in input order and do not overlap: only the last one that
+        // opens at or before the item can hold it.
+        let m = self.messages.partition_point(|w| w.first <= ordinal);
+        m.checked_sub(1)
+            .filter(|&m| ordinal <= self.messages[m].end)
+    }
+
+    /// The index of the group window holding item `index`.
+    fn group_of(&self, index: usize) -> Option<usize> {
+        let ordinal = u32::try_from(index).ok()?;
+        let g = self.groups.partition_point(|w| w.first <= ordinal);
+        g.checked_sub(1).filter(|&g| ordinal <= self.groups[g].end)
     }
 
     // ── internals ────────────────────────────────────────────────────────
@@ -1628,21 +1780,13 @@ impl<'a> RecoveredInterchange<'a> {
     /// The structure around item `index`.
     fn item_target(&self, index: usize) -> Option<Target<'_>> {
         let item = self.items.get(index)?;
-        let ordinal = u32::try_from(index).ok()?;
-        let message = self
-            .messages
-            .iter()
-            .position(|w| (w.first..=w.end).contains(&ordinal))
-            .map(|m| {
-                let position = u32::try_from(index - self.messages[m].first as usize + 1).ok();
-                (m, position)
-            });
+        let message = self.message_of(index).map(|m| {
+            let position = u32::try_from(index - self.messages[m].first as usize + 1).ok();
+            (m, position)
+        });
         let group = match message {
             Some((m, _)) => self.messages[m].group,
-            None => self
-                .groups
-                .iter()
-                .position(|g| (g.first..=g.end).contains(&ordinal)),
+            None => self.group_of(index),
         };
         // A message position that does not fit DE 0096 cannot be reported on a
         // UCS; the message as a whole still can.
@@ -1678,7 +1822,11 @@ impl<'a> RecoveredInterchange<'a> {
             syntax_identifier: get(0, 0).unwrap_or_default(),
             syntax_version: get(0, 1).unwrap_or_default(),
             sender_qualifier: get(1, 1).unwrap_or_default(),
+            sender_internal_id: get(1, 2).unwrap_or_default(),
+            sender_internal_sub_id: get(1, 3).unwrap_or_default(),
             recipient_qualifier: get(2, 1).unwrap_or_default(),
+            recipient_internal_id: get(2, 2).unwrap_or_default(),
+            recipient_internal_sub_id: get(2, 3).unwrap_or_default(),
         })
     }
 
@@ -1723,6 +1871,8 @@ impl<'a> RecoveredInterchange<'a> {
             release: get(1, 2).unwrap_or_default(),
             controlling_agency: get(1, 3).unwrap_or_default(),
             association_code: get(1, 4).unwrap_or_default(),
+            code_list_version: get(1, 5).unwrap_or_default(),
+            sub_function: get(1, 6).unwrap_or_default(),
         })
     }
 

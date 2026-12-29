@@ -1,5 +1,5 @@
 error: unknown field-level `edifact` key; expected `element`, `component`, `composite`, `group`, `qualifier`, `repeat`, or `required`
-  --> tests/ui/fail_qualifier_from_on_field.rs:22:28
+  --> tests/ui/fail_qualifier_from_on_field.rs:12:28
    |
-22 |     #[edifact(element = 0, qualifier_from = 1)]
+12 |     #[edifact(element = 0, qualifier_from = 1)]
    |                            ^^^^^^^^^^^^^^

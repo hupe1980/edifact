@@ -160,8 +160,8 @@ fn matrix_validates_with_computed_counts() {
         component_sep: b'|',
         element_sep: b'!',
         decimal_mark: b',',
-        release_char: b'#',
-        repetition_sep: b'*',
+        release_char: Some(b'#'),
+        repetition_sep: Some(b'*'),
         segment_term: b'~',
     };
     let mut cases = 0;
@@ -173,7 +173,7 @@ fn matrix_validates_with_computed_counts() {
                     if una {
                         let mut ssa = custom;
                         if version != SyntaxVersion::V4 {
-                            ssa.repetition_sep = b' ';
+                            ssa.repetition_sep = None;
                         }
                         builder = builder.with_service_string_advice(ssa);
                     }
@@ -410,4 +410,45 @@ fn unz_counts_raw_groups() {
     w.write_simple("UNE", &["1", "G1"]).unwrap();
     w.end_interchange().unwrap();
     assert!(w.finish().unwrap().ends_with(b"UNZ+1+REF001'"));
+}
+
+#[test]
+fn an_open_group_is_refused_at_end_interchange() {
+    let mut w = Writer::new(Vec::new());
+    w.begin_interchange(&header(SyntaxVersion::V3)).unwrap();
+    w.write_simple(
+        "UNG",
+        &["ORDERS", "S", "R", "260802:0915", "G1", "UN", "D:96A"],
+    )
+    .unwrap();
+    let mut msg = w
+        .begin_message(MessageIdentifier::new("1", "ORDERS", "D", "96A", "UN"))
+        .unwrap();
+    msg.write_simple("BGM", &["220"]).unwrap();
+    msg.finish().unwrap();
+    assert_eq!(w.end_interchange().unwrap_err().stable_code(), "E024");
+    assert!(!w.is_poisoned());
+    w.write_simple("UNE", &["1", "G1"]).unwrap();
+    w.end_interchange().unwrap();
+}
+
+#[test]
+fn envelope_segments_are_refused_inside_a_message() {
+    for tag in ["UNB", "UNZ", "UNG", "UNE", "UNH", "UNT"] {
+        let mut w = Writer::new(Vec::new());
+        let id = || MessageIdentifier::new("1", "ORDERS", "D", "96A", "UN");
+        let mut msg = w.begin_message(id()).unwrap();
+        msg.write_simple(tag, &["1", "1"]).unwrap_err();
+        msg.write_simple("BGM", &["220"]).unwrap();
+        msg.finish().unwrap();
+        assert_eq!(
+            w.finish().unwrap(),
+            b"UNH+1+ORDERS:D:96A:UN'BGM+220'UNT+3+1'"
+        );
+
+        let mut built = MessageBuilder::new(id()).unwrap();
+        built.write_simple(tag, &["1", "1"]).unwrap_err();
+        built.write_simple("BGM", &["220"]).unwrap();
+        assert_eq!(built.finish().unwrap().len(), 3);
+    }
 }

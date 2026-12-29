@@ -514,3 +514,143 @@ fn a_fault_after_a_valid_segment_follows_it_on_both_paths() {
         );
     }
 }
+
+// ── service characters of syntax versions 1–3 ───────────────────────────────
+
+#[test]
+fn a_una_without_a_release_character_makes_the_default_one_data() {
+    let segments = parse_ok(b"UNA:+.  'FTX+why?+A:B?'BGM+1'", ReaderConfig::default());
+    assert_eq!(segments[0].element_str(0), Some("why?"));
+    assert_eq!(segments[0].component_str(1, 1), Some("B?"));
+    assert_eq!(segments[1].tag, "BGM");
+}
+
+#[test]
+fn a_una_may_declare_the_information_separators() {
+    let input = b"UNA\x1F\x1D,  \x1CUNB\x1DUNOB\x1F1\x1DS+S\x1CBGM\x1Da'b\x1C";
+    let segments = parse_ok(input, ReaderConfig::default());
+    assert_eq!(segments[0].component_str(0, 1), Some("1"));
+    assert_eq!(segments[0].element_str(1), Some("S+S"));
+    assert_eq!(segments[1].element_str(0), Some("a'b"));
+}
+
+#[test]
+fn a_tag_with_nesting_indicators_is_e006() {
+    assert_error(
+        b"BGM:1:2+220'",
+        EdifactError::InvalidSegmentTag {
+            tag: "BGM:1:2".to_owned(),
+            offset: Some(0),
+        },
+    );
+}
+
+#[test]
+fn configured_service_characters_are_checked_on_every_path() {
+    let config = ReaderConfig::default().with_service_string_advice(ServiceStringAdvice {
+        component_sep: b'+',
+        ..ServiceStringAdvice::default()
+    });
+    for input in [&b"BGM+220'"[..], b"UNA:+.? 'BGM+220'", b""] {
+        assert_error_with(input, config, EdifactError::InvalidUna { offset: None });
+    }
+}
+
+// ── readers that stumble ────────────────────────────────────────────────────
+
+/// Yields one byte per read, each after an interrupted attempt.
+struct Interrupted<'a> {
+    rest: &'a [u8],
+    ready: bool,
+}
+
+impl std::io::Read for Interrupted<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        self.ready = !self.ready;
+        if self.ready {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        let n = self.rest.len().min(out.len()).min(1);
+        out[..n].copy_from_slice(&self.rest[..n]);
+        self.rest = &self.rest[n..];
+        Ok(n)
+    }
+}
+
+#[test]
+fn an_interrupted_read_is_retried() {
+    let input = b"UNB+UNOC:3+M\xFCller+R+260101:0900+1'UNZ+0+1'";
+    let reader = || Interrupted {
+        rest: input,
+        ready: false,
+    };
+    let decoded = edifact::from_reader_decoded(reader())
+        .collect::<Result<Vec<_>, _>>()
+        .expect("decoded");
+    assert_eq!(decoded[0].element_str(1), Some("Müller"));
+    let ascii = Interrupted {
+        rest: b"\xEF\xBB\xBF UNA:+.? 'BGM+220'DTM+137'",
+        ready: false,
+    };
+    assert_eq!(edifact::from_reader(ascii).filter(Result::is_ok).count(), 2);
+    let (header, _) =
+        edifact::InterchangeHeader::read_from(reader(), &ReaderConfig::default()).expect("header");
+    assert_eq!(header.sender.id, "Müller");
+}
+
+/// Yields its bytes, then fails once, then yields the rest.
+struct FailsOnce<'a> {
+    before: &'a [u8],
+    after: &'a [u8],
+    failed: bool,
+}
+
+impl std::io::Read for FailsOnce<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if self.before.is_empty() && !self.failed {
+            self.failed = true;
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let source = if self.failed {
+            &mut self.after
+        } else {
+            &mut self.before
+        };
+        std::io::Read::read(source, out)
+    }
+}
+
+#[test]
+fn a_failed_read_loses_and_invents_no_bytes() {
+    use std::io::Read;
+    let mut reader = edifact::Encoding::from(edifact::Charset::UnoC).decoding_reader(FailsOnce {
+        before: b"M\xFC",
+        after: b"ller",
+        failed: false,
+    });
+    let mut out = [0u8; 64];
+    let n = reader
+        .read(&mut out)
+        .expect("what was read before the failure");
+    assert_eq!(&out[..n], "Mü".as_bytes());
+    assert_eq!(
+        reader.read(&mut out).expect_err("the failure").kind(),
+        std::io::ErrorKind::TimedOut
+    );
+    let n = reader.read(&mut out).expect("the rest");
+    assert_eq!(&out[..n], b"ller");
+}
+
+#[test]
+fn a_header_is_read_with_the_configured_service_characters() {
+    let config = ReaderConfig::default().with_service_string_advice(ServiceStringAdvice {
+        element_sep: b'|',
+        segment_term: b'~',
+        ..ServiceStringAdvice::default()
+    });
+    let input = b"UNB|UNOC:3|M\xFCller's|R|260101:0900|1~UNZ|0|1~";
+    let (header, _) = edifact::InterchangeHeader::read_from(&input[..], &config).expect("header");
+    assert_eq!(header.sender.id, "Müller's");
+    let segments = edifact::from_bytes_decoded_with_config(input, config).expect("segments");
+    assert_eq!(segments[0].element_str(1), Some("Müller's"));
+}

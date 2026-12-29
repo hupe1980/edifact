@@ -35,9 +35,10 @@ assert interchange.header.sender == "SENDER"
 views over one buffer; text is made when you ask for it. `iter_segments` and
 `iter_messages` stream a file or a binary file object one segment or message
 at a time. Limits apply unless you lift them: 64 KiB per segment, 16 MiB per
-message, 256 MiB in all (`edifact.Limits`). `decode=True` decodes the
-encoding the `UNB` declares; `encode_interchange(text)` and
-`decode_interchange(data)` convert between interchange text and those bytes.
+message, 256 MiB in all (`edifact.Limits`). Bytes are decoded from the
+encoding the `UNB` declares; `decode=False` reads them as UTF-8 whatever it
+says. `encode_interchange(text)` and `decode_interchange(data)` convert between
+interchange text and those bytes.
 
 For asyncio, trio or any source that hands you bytes in pieces, `FeedParser`
 does no I/O and returns the segments each chunk completes, with the same
@@ -65,10 +66,11 @@ except edifact.ParseError as error:
     assert error.offset == 8
 ```
 
-Every exception carries a stable `code`, the byte `offset` when there is one,
-and an escaped `excerpt` of the input around it (also shown as a note in the
-traceback). `LimitError` means a limit stopped reading, not that the bytes are
-wrong.
+Every `EdifactError` carries a stable `code`, and the byte `offset` when it has
+one, else `None`. Errors from `parse` and `recover` with an offset also carry an
+escaped `excerpt` of the input around it, shown as a note in the traceback.
+`LimitError` means a limit stopped reading, not that the bytes are wrong. An
+exception a file object raises reaches you as it is.
 
 ## Acknowledge
 
@@ -111,7 +113,9 @@ assert [issue.code for issue in report.warnings] == ["E014"]
 ```
 
 `validate` checks the envelope, ISO 9735 syntax and the declared character set;
-a `Directory` built from Python data adds segment tables and code lists.
+a `Directory` built from Python data adds segment tables and code lists, and a
+`Guide` (`Guide.from_json`) an implementation guide:
+`interchange.validate(guide=guide)`.
 
 ## Build
 
@@ -131,7 +135,8 @@ data = builder.build()
 assert edifact.parse(data)[2][1] == "PO+1"
 ```
 
-`UNH`, `UNT` and `UNZ` are counted for you, and values are escaped. A
+`UNH`, `UNT` and `UNZ` are counted for you, and values (`str`, `int`,
+`Decimal`) are escaped. A
 `with` block that raises discards its message, and `build` then refuses with
 `WriteError` instead of writing an incomplete interchange.
 

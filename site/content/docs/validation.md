@@ -1,14 +1,15 @@
 +++
 title = "Validation"
-description = "The Validator trait, ValidationContext, and the layered envelope / syntax / charset / structure / code-list / profile validation pipeline."
+description = "Validate EDIFACT in layers: envelope counts and references, ISO 9735 syntax, character set, structure, code lists and profile rules."
 weight = 70
+
+[extra]
+seo_title = "Validate EDIFACT: envelope, syntax, code lists"
 +++
 
 Validation runs in layers — envelope, syntax, charset, structure, code list,
 profile — each switchable, all writing into one `ValidationReport`.
 Segment-group validation has its own guide: [Segment Groups](@/docs/segment-groups.md).
-
----
 
 ## Key types
 
@@ -24,8 +25,6 @@ Segment-group validation has its own guide: [Segment Groups](@/docs/segment-grou
 | `ValidationSeverity` | `Critical`, `Error`, `Warning`, `Info` |
 | `ProfileRulePack` | Bundle of closure-based profile rules |
 | `validate_each` | Runs a per-segment function over a slice |
-
----
 
 ## The `Validator` trait
 
@@ -48,6 +47,7 @@ impl Validator for BgmCodeValidator {
                     return Err(EdifactError::InvalidCodeValue {
                         tag: "BGM".to_owned(),
                         element_index: 0,
+                        component_index: 0,
                         value: code.to_owned(),
                         code_list: "1001".to_owned(),
                         span: seg.span,
@@ -65,8 +65,6 @@ impl Validator for BgmCodeValidator {
 window or a whole interchange. `validate_each` turns each `Err` into a
 `ValidationIssue` on `report`. `validate_group_batch` (default: no-op) is called
 once per group occurrence by [`validate_grouped`](@/docs/segment-groups.md).
-
----
 
 ## `ValidationContext` and layers
 
@@ -251,8 +249,6 @@ assert_eq!(report.warnings()[0].error_code(), Some("E045")); // FTX value is onl
 # Ok::<(), edifact::EdifactError>(())
 ```
 
----
-
 ## Collecting issues, and turning them into a `Result`
 
 Every validate call runs every enabled validator and returns a
@@ -283,8 +279,6 @@ match ctx.validate(&segs).result() {
 # Ok::<(), edifact::EdifactError>(())
 ```
 
----
-
 ## `ValidationReport` — working with results
 
 ```rust
@@ -306,8 +300,6 @@ let count = report.issues_for_rule_id("ORDERS-P001").count();
 # let _ = (profile_issues, count);
 # Ok::<(), edifact::EdifactError>(())
 ```
-
----
 
 ## `ValidationIssue` — building findings
 
@@ -430,8 +422,6 @@ let issue = ValidationIssue::new(ValidationSeverity::Error, "BGM code invalid")
 assert_eq!(issue.context_get("pid"), Some("4711"));
 ```
 
----
-
 ## Custom validator implementations
 
 A validator that compares segments implements `Validator` on a struct:
@@ -463,8 +453,6 @@ impl Validator for DeliveryDateRequired {
 
 Full example with fixtures:
 [`cookbook_fixture_validation.rs`](https://github.com/hupe1980/edifact/tree/main/crates/edifact/examples/cookbook_fixture_validation.rs).
-
----
 
 ## Progressive streaming validation
 
@@ -507,8 +495,6 @@ for result in message_windows_from_reader(input) {
 Full example:
 [`cookbook_streamed_progressive_validation.rs`](https://github.com/hupe1980/edifact/tree/main/crates/edifact/examples/cookbook_streamed_progressive_validation.rs).
 
----
-
 ## Directory validator
 
 `DirectoryValidator` checks segments against a segment definition dictionary:
@@ -546,8 +532,6 @@ declared components are an upper bound.
 representation, repetition. Message grammar (segment-group order and counts) is
 the job of [`GroupSchema`](@/docs/segment-groups.md#placements-and-findings-groupschema)
 and `ProfileRulePack`.
-
----
 
 ## Data element representations
 
@@ -604,8 +588,6 @@ const DATE: ComponentRef = ComponentRef::new(1, "0017", Status::Mandatory)
 
 Without a known version (a bare message window, or DE 0002 outside `1`–`4`, `X`)
 both forms pass; a seven-digit date still fails.
-
----
 
 ## Auditing a hand-written layout
 
@@ -691,8 +673,6 @@ for audit in audit_directory(service::lookup, &corpus) {
 
 For a tag the corpus lacks, call `SegmentLayout::audit` directly.
 
----
-
 ## Code-addressed element access
 
 A transposed positional index (`seg.element_str(4)`) reads the wrong data
@@ -737,8 +717,6 @@ Failures: `UnknownDataElement` (`E033`), `AmbiguousDataElement` (`E034`) when a
 directory repeats a code, `SegmentLayoutMismatch` (`E035`) when the layout's tag
 differs from the segment's. The derive resolves the same addressing at compile
 time: [Typed Derive](@/docs/typed-derive.md#element-by-identifier).
-
----
 
 ## Next steps
 

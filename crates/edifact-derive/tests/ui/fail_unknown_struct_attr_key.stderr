@@ -1,5 +1,5 @@
-error: unknown struct-level `edifact` key; expected `segment`, `qualifier`, `qualifier_from`, or `layout`
-  --> tests/ui/fail_unknown_struct_attr_key.rs:13:28
-   |
-13 | #[edifact(segment = "BGM", unknown = "X")]
-   |                            ^^^^^^^
+error: unknown struct-level `edifact` key; expected `segment`, `qualifier`, `qualifier_from`, `layout`, `group`, or `allow_unplaced`
+ --> tests/ui/fail_unknown_struct_attr_key.rs:4:28
+  |
+4 | #[edifact(segment = "BGM", unknown = "X")]
+  |                            ^^^^^^^

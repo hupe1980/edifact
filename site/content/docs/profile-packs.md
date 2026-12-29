@@ -1,7 +1,10 @@
 +++
 title = "Profile Packs"
-description = "Author, compose, merge, and filter business-rule packs with ProfileRulePack, including group-scoped rules."
+description = "Author, compose, merge and filter EDIFACT business rules as profile packs, including rules per segment group."
 weight = 80
+
+[extra]
+seo_title = "Business rules for EDIFACT: profile packs"
 +++
 
 A `ProfileRulePack` is a named set of business rules — a MIG, an implementation
@@ -9,8 +12,6 @@ guide, a partner's requirements — plugged into a `ValidationContext`. Each rul
 receives a message's segments and pushes a `ValidationIssue` per violation;
 passing pushes nothing. Packs are built from public APIs only, scoped to message
 types and releases, composed, and filtered by rule ID.
-
----
 
 ## Creating a pack
 
@@ -50,8 +51,6 @@ let pack = ProfileRulePack::new("ORDERS-RULES")
     });
 ```
 
----
-
 ## Plugging into `ValidationContext`
 
 ```rust
@@ -70,8 +69,6 @@ let report = ValidationContext::builder()
 println!("{} error(s)", report.errors().len());
 # Ok::<(), edifact::EdifactError>(())
 ```
-
----
 
 ## Merging packs
 
@@ -121,8 +118,6 @@ assert_eq!(result.rule_count(), 1);
 Both return `EdifactError::IncompatibleReleaseScopes` when the packs are bound
 to different releases (`for_release`).
 
----
-
 ## Scoping
 
 `for_message_type` restricts a pack to messages whose `UNH` S009 DE 0065 matches;
@@ -137,8 +132,6 @@ let multi_pack = ProfileRulePack::new("TRADE-DOCS")
     .for_message_type("INVOIC")
     .with_rule_fn(|_segs, _issues| {});
 ```
-
----
 
 ## Filtering reports by rule ID prefix
 
@@ -174,8 +167,6 @@ assert_eq!(report.filter_by_rule_prefix("ORDERS-DOC-").total_issues(), 1);
 assert_eq!(report.issues_for_rule_id("ORDERS-REF-P001").count(), 1);
 # Ok::<(), edifact::EdifactError>(())
 ```
-
----
 
 ## Mapping violations to application errors
 
@@ -245,10 +236,8 @@ fn validate_orders(input: &[u8]) -> Result<(), Vec<TradeError>> {
 }
 ```
 
-See [`cookbook_profile_error_mapping.rs`](https://github.com/hupe1980/edifact/tree/main/crates/edifact/examples/cookbook_profile_error_mapping.rs)
-combines this with a custom `Validator`.
-
----
+See [`cookbook_profile_error_mapping.rs`](https://github.com/hupe1980/edifact/tree/main/crates/edifact/examples/cookbook_profile_error_mapping.rs),
+which combines this with a custom `Validator`.
 
 ## Implementing `ProfileRule` as a struct
 
@@ -293,8 +282,6 @@ let pack = ProfileRulePack::new("ORDERS")
 ```
 
 `ProfileRule` is `Send + Sync`, so a pack can be shared across threads.
-
----
 
 ## Group-scoped rules
 
@@ -365,8 +352,6 @@ Every issue a group rule emits is stamped with the `segment_group` and the
 group name among siblings — unless the rule set them. A rule at the tree root
 gets no path.
 
----
-
 ## What the pack stamps on its issues
 
 A pack stamps its name on every issue it emits without a `pack` set, and a
@@ -407,8 +392,6 @@ The name is that of the pack that *runs* the rule: rules taken over with
 `extend_from` or `merge_with_override` carry the combined pack's name. Register
 packs separately when their findings must stay apart.
 
----
-
 ## Capping a noisy rule
 
 A rule that sweeps every segment can emit one issue per segment, and a group
@@ -443,8 +426,6 @@ The cap is per rule per call, not per group occurrence: a group rule's budget
 covers the whole tree walk, and once spent the rule is not called again on that
 pass.
 
----
-
 ## Pack introspection
 
 ```rust
@@ -461,8 +442,6 @@ assert_eq!(pack.group_rule_count(), 1);
 assert_eq!(pack.message_types().collect::<Vec<_>>(), ["ORDERS"]);
 ```
 
----
-
 ## Best practices
 
 1. **Namespace rule IDs** with the pack: `ORDERS-DOC-P001`, not `P001`.
@@ -471,8 +450,6 @@ assert_eq!(pack.message_types().collect::<Vec<_>>(), ["ORDERS"]);
 4. **Use `with_rule_fn`**; `with_contextual_rule_fn` only when the rule needs
    the `ValidationRuleContext` (message reference, type, metadata).
 5. **Cap sweeping rules** with `with_max_issues_per_rule`.
-
----
 
 ## Next steps
 

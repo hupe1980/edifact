@@ -103,6 +103,7 @@ fn context_can_disable_code_list_layer() {
                     return Err(EdifactError::InvalidCodeValue {
                         tag: "BGM".to_owned(),
                         element_index: 0,
+                        component_index: 0,
                         value: "E3".to_owned(),
                         code_list: "1001".to_owned(),
                         span: segment.span,

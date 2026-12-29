@@ -1,12 +1,13 @@
 +++
 title = "Core Concepts"
-description = "The EDIFACT wire format — segments, data elements, components, the UNA service string advice, release characters, and repetition — mapped onto the Rust types."
+description = "The EDIFACT wire format: segments, data elements, components, the UNA service string, release characters and repetition, with the Rust types."
 weight = 20
+
+[extra]
+seo_title = "EDIFACT format explained: segments, UNA, release characters"
 +++
 
 The EDIFACT wire format and the Rust types that represent it.
-
----
 
 ## What is EDIFACT?
 
@@ -15,8 +16,6 @@ Transport) is the UN standard for business messages, defined in ISO 9735.
 
 An **interchange** is flat text: **segments** end with a terminator (usually
 `'`), **data elements** are separated by `+`, **components** by `:`.
-
----
 
 ## Wire format anatomy
 
@@ -42,8 +41,6 @@ UNZ+1+IC4711'
 
 One interchange may hold many `UNH`…`UNT` messages.
 
----
-
 ## The UNA service string advice
 
 The `UNA` segment is always exactly **9 bytes**: the literal `UNA` followed by six
@@ -67,17 +64,16 @@ start of the input.
 | 3 | 010 | Component data element separator | `:` | yes |
 | 4 | 020 | Data element separator | `+` | yes |
 | 5 | 030 | Decimal mark | `.` | no — see below |
-| 6 | 040 | Release (escape) character | `?` | escapes the next byte |
-| 7 | 050 | Repetition separator | `*` | yes, **when not a space** |
+| 6 | 040 | Release (escape) character | `?` | escapes the next byte; a space means none |
+| 7 | 050 | Repetition separator | `*` | yes; a space means none |
 | 8 | 060 | Segment terminator | `'` | yes |
 
 The parser reads a leading `UNA` and applies its delimiters to everything
 after it.
 
 **The decimal mark is ignored.** ISO 9735-1 Annex B says the recipient ignores
-position 030; §10 allows `.` or `,` per numeric value. It is the one position
-where a space is legal, that need not be distinct, and that `edifact` does not
-validate. The value is kept so a writer can round-trip the `UNA` and
+position 030; §10 allows `.` or `,` per numeric value. It need not be
+distinct, and `edifact` does not validate it. The value is kept so a writer can round-trip the `UNA` and
 `DecimalFloat` can format with it.
 
 **The repetition separator depends on the syntax version.** Version 4 defines
@@ -102,8 +98,6 @@ assert_eq!(segments[0].element_str(1), Some("PO-4711"));
 
 A malformed `UNA` — too short, a duplicated active delimiter, an alphanumeric
 delimiter — is an error, never a fallback to defaults.
-
----
 
 ## Segment structure
 
@@ -135,8 +129,6 @@ NAD+BY+4000001000002::9'
 Element 0 of `NAD` (`BY`) is the **qualifier**. The derive's
 `qualifier_from = 0` dispatches `NAD+BY` and `NAD+SU` to different structs.
 
----
-
 ## Release characters
 
 The **release character** (`?` by default) escapes the next byte, allowing delimiters
@@ -152,13 +144,11 @@ The parser resolves release sequences: you read `"Test+value"`.
 
 A `?` at the end of input is `E019 InvalidReleaseSequence`.
 
----
-
 ## Rust type mapping
 
 ### One segment type, borrowed or owned
 
-`edifact` has a **single** segment type. `Segment<'a>` holds its text as
+`edifact` has one segment type. `Segment<'a>` holds its text as
 `Cow<'a, str>`, which covers both parsing modes:
 
 ```text
@@ -278,8 +268,6 @@ pub struct Span { pub start: usize, pub end: usize }
 Every `Segment`, `Element`, and component carries a `Span` into the original input.
 Diagnostics use these spans to show precise error locations.
 
----
-
 ## Envelope vs. body segments
 
 EDIFACT distinguishes **envelope** segments from **body** segments:
@@ -301,8 +289,6 @@ versions 1–4 and `X`, and control tags in body positions. Interactive (`UI…`
 security (`US…`) and other `U` tags are errors (`E055`–`E057`); anything after
 `UNZ` is `E058`. See [Validation](@/docs/validation.md).
 
----
-
 ## Message types
 
 The `UNH` segment element 1, component 0 carries the **message type** (`ORDERS`, `INVOIC`, …). `ValidationContext` and `ProfileRulePack` scope rules
@@ -320,8 +306,6 @@ UNH + 1 + ORDERS : D : 96A : UN '
 | 1 | Message version number (`D` = draft) |
 | 2 | Message release number (`96A`, `11A`, …) |
 | 3 | Controlling agency (`UN`) |
-
----
 
 ## Character set
 
@@ -344,8 +328,6 @@ assert_eq!(segments[1].element_str(1), Some("Müller"));
 
 `decode_interchange` copies nothing for ASCII or `UNOY` payloads. See
 [Character Sets](@/docs/character-sets.md).
-
----
 
 ## Further reading
 

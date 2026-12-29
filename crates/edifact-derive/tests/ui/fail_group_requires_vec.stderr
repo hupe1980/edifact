@@ -1,5 +1,0 @@
-error: field `line`: #[edifact(group)] requires Vec<T>
-  --> tests/ui/fail_group_requires_vec.rs:14:15
-   |
-14 |     #[edifact(group)]
-   |               ^^^^^

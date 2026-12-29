@@ -1,0 +1,5 @@
+error: field `agency`: element 1 is already mapped by field `party`; a #[edifact(composite)] field spans the whole element
+ --> tests/ui/fail_composite_overlaps_field.rs:9:5
+  |
+9 |     agency: Option<String>,
+  |     ^^^^^^

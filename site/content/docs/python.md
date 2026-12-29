@@ -1,7 +1,10 @@
 +++
 title = "Python"
-description = "The edifact package on PyPI: parse, validate, acknowledge and build interchanges from Python with the same engine, limits and error codes."
+description = "The edifact package on PyPI: parse, validate, acknowledge and build EDIFACT interchanges in Python with a strict Rust engine."
 weight = 12
+
+[extra]
+seo_title = "EDIFACT in Python: parse, validate, build"
 +++
 
 The [`edifact`](https://pypi.org/project/edifact/) package on PyPI is this
@@ -15,8 +18,6 @@ pip install edifact
 Wheels: Linux (x86-64, ARM64, glibc and musl), macOS (x86-64, ARM64), Windows
 (x86-64, ARM64). Python 3.11 or later, one wheel per platform for every
 version. No runtime dependencies. The package version is the crate version.
-
----
 
 ## Read
 
@@ -39,7 +40,7 @@ dtm = message[2]
 assert dtm[0, 1] == "202601010900"
 assert dtm.element(0).components == ("137", "202601010900", "203")
 assert interchange[0].value("0004") == "SENDER"   # UNB by data element identifier
-assert interchange.header.prepared(century=20).year == 2026
+assert interchange.header.prepared.year == 2026
 ```
 
 | Call | Takes | Holds |
@@ -59,12 +60,33 @@ identifier: service segments are located by ISO 9735, others by a `Directory`
 (`seg.value("1004", directory)`).
 
 `Element.repetitions` lists the occurrences of a repeating element (syntax
-version 4, or a `UNA` that declares a repetition separator). `Segment.span` and
-`Message.span` are byte ranges in the input.
+version 4, or a `UNA` that declares a repetition separator). A message without
+its `UNT` is listed too: `Message.complete` is `False`.
 
-`decode=True` reads the encoding the `UNB` declares (repertoire and DE 0133)
-and parses the text as UTF-8. Without it, the input must already be UTF-8 or
-ASCII. A `str` needs no decoding.
+Segments, elements, messages and interchanges compare and hash by content, not
+by position in the input. `Segment` and `Header` can be pickled. `Header.prepared`
+is a `datetime`; a two-digit year from 88 on is 19xx, any other 20xx.
+
+### Encodings
+
+Bytes are decoded from the encoding the `UNB` declares (repertoire and DE 0133),
+by `parse`, the streams, `FeedParser`, `recover` and `acknowledge` alike. A `str`
+is text already. `decode=False` reads the bytes as UTF-8 whatever the `UNB`
+says: for UTF-8 sent under another repertoire's name.
+
+`Segment.span` and `Message.span` are byte ranges in the decoded UTF-8 text:
+they are ranges in the input when it is ASCII or UTF-8.
+
+```python
+import edifact
+
+latin1 = "UNB+UNOC:3+Müller+R+260101:0900+1'UNZ+0+1'".encode("latin-1")
+assert edifact.parse(latin1).header.sender == "Müller"
+
+mislabelled = "UNB+UNOC:3+Müller+R+260101:0900+1'UNZ+0+1'".encode()
+assert edifact.parse(mislabelled).header.sender == "MÃ¼ller"
+assert edifact.parse(mislabelled, decode=False).header.sender == "Müller"
+```
 
 `encode_interchange` turns interchange text into the bytes its `UNB` declares,
 and `decode_interchange` turns them back:
@@ -152,9 +174,10 @@ assert len(edifact.parse(b"BGM+" + b"A" * 70_000 + b"'", limits=edifact.Limits.u
 
 All derive from `EdifactError` and carry `code` (from the
 [error reference](@/docs/error-reference.md)), `offset` (a byte offset, or
-`None`) and `excerpt`: the input around the offset with a caret, control and
-bidirectional characters escaped. The excerpt is also added as a note, so a
-traceback shows it.
+`None`) and `excerpt` (or `None`). `parse` and `Recovered.faults` give an
+excerpt with every offset: the input around it with a caret, control and
+bidirectional characters escaped, also added as a note, so a traceback shows
+it. Streams and `FeedParser` do not keep the input and give none.
 
 ```python
 import edifact
@@ -166,14 +189,18 @@ except edifact.ParseError as error:
     assert error.excerpt == "BGM+220'bGM+1'\n        ^ byte 8"
 ```
 
-Arguments of the wrong type raise `TypeError`; out-of-range arguments to a
-constructor (`ElementDef`, `Header`) raise `ValueError`.
+Arguments of the wrong type raise `TypeError` (a `date` for `prepared`, a file
+opened in text mode); numbers out of range (`Limits`, `ElementDef`) and an
+unknown `syntax_version` raise `ValueError`. An exception a file object raises
+while it is read reaches you as it is, and a path that cannot be read raises
+`OSError`.
 
 ## Acknowledge
 
 `acknowledge` answers an interchange with a `CONTRL`: it reads past faults,
 places each at its level (see [CONTRL](@/docs/contrl.md)) and addresses the
-reply back to the sender.
+reply back to the sender. The reply is `UNOC`, or in the sender's own
+repertoire when `UNOC` cannot carry its names; `charset=` sets another.
 
 ```python
 from datetime import datetime
@@ -238,7 +265,45 @@ assert interchange[2].value("1004", directory) == "PO1"
 character set; `directory=` adds segment tables and code lists. An
 `ElementDef`'s position is its place in the list. `repr` is the directory's
 representation (`an..35`, `n3`). `Report` is a sequence of `Issue`s with
-`errors`, `warnings`, `ok` and `to_data()`.
+`errors`, `warnings`, `ok` and `to_data()`. A code list applies at the position it
+is given for, and a value outside it is a warning.
+
+### Implementation guides
+
+`Guide.from_json` reads an [implementation guide](@/docs/implementation-guides.md)
+(JSON): the segments, groups, elements and codes a message may and must carry.
+`validate` checks each message against the guides it matches (`guide=` takes one or a
+list); `Guide.check` checks one message.
+
+```python
+import json
+
+import edifact
+
+guide = edifact.Guide.from_json(json.dumps({
+    "format": "edifact-guide",
+    "format_version": 1,
+    "title": "Our ORDERS",
+    "message": {"type": "ORDERS", "version": "D", "release": "96A", "agency": "UN"},
+    "structure": [
+        {"place": "0010", "segment": "BGM", "status": "M", "max": 1},
+        {"place": "0020", "segment": "DTM", "status": "R", "max": 1},
+    ],
+}))
+interchange = edifact.parse(
+    b"UNB+UNOC:3+SENDER+RECEIVER+260101:0900+IC1'"
+    b"UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'UNT+3+1'UNZ+1+IC1'"
+)
+message = interchange.messages[0]
+assert (guide.title, guide.message_type) == ("Our ORDERS", "ORDERS")
+assert guide.matches(message)
+(issue,) = guide.check(message)
+assert (issue.code, issue.tag, issue.rule) == ("E015", "DTM", "GUIDE-0020-DTM-REQUIRED")
+assert issue in interchange.validate(guide=guide).errors
+```
+
+`rule_prefix=` and `max_issues=` set the start of the rule ids and the most
+findings per message. A text that is no guide raises `ValueError`.
 
 ## Build
 
@@ -259,12 +324,14 @@ data = builder.build()
 assert data.endswith(b"FTX+AAI+++free::text'UNT+5+1'UNZ+1+IC1'")
 ```
 
-A value is a `str`, `None` (empty), a tuple of components, or a list of
-repetitions (syntax version 4). `UNH`, `UNT` and `UNZ` and their counts are
+A value is a `str`, an `int`, a `Decimal`, `None` (empty), a tuple of
+components, or a list of repetitions (syntax version 4). Numbers are written
+without an exponent; a `float` is refused. `UNH`, `UNT` and `UNZ` and their counts are
 written for you; separators in values are escaped. Syntax versions 1 to 3 write
 a two-digit year. A segment the writer refuses raises `WriteError` and changes
 nothing. A `with` block that raises discards its message and `build()` refuses
-(`E072`): an interchange is never written without one of its messages.
+(`E072`); it also refuses while a message is open (`E024`). An interchange is
+never written without one of its messages.
 
 ## Typed segments
 
@@ -282,7 +349,7 @@ from edifact.model import Model, element
 class Qty(Model, tag="QTY"):
     qualifier: Annotated[str, element(0)]
     amount: Annotated[Decimal, element(0, 1)]
-    unit: Annotated[str | None, element(0, 2)]
+    unit: Annotated[str | None, element(0, 2)] = None
 
 
 class Dtm(Model, tag="DTM"):
@@ -300,13 +367,20 @@ assert dtm.values() == (("137", "202601010930"),)
 
 Fields are `str`, `int`, `Decimal`, `date` and `datetime` (with `dtm=`, a
 UNCL 2379 code; see [Dates and Times](@/docs/dates-and-times.md)), `T | None`
-and `list[T]` for repetitions. Subclasses are frozen dataclasses; two fields on
-one position, a date without `dtm=` or an unsupported type fail when the class
-is defined. A required value that is absent raises `ValidationError` naming the
+and `list[T]` for repetitions; `list[T | None]` reads an empty repetition as
+`None`, `list[str]` as `""`. Subclasses are frozen dataclasses; two fields on
+one position, a list sharing its element with another field, a date without
+`dtm=` or an unsupported type fail when the class is defined. `T | None` fields
+after the last required one default to `None`; write `= None` for type checkers.
+
+Numbers are ISO 9735 numbers: ASCII digits, a leading minus, and for `Decimal`
+one `.` or `,` between digits. A required value that is absent raises `ValidationError` naming the
 class, field and position (`E008`, or `E021` for a component); a value that does
 not convert raises `E027`. `values()` gives the elements for
 `MessageBuilder.segment`; writing a date supports `dtm` codes `102`, `203` and
-`204`.
+`204`. A value of another type raises `TypeError`; a required `None`, a
+non-finite number, or a time the code cannot carry (seconds in `203`, a time
+zone) raises `ValueError`.
 
 ## Plain data
 
@@ -350,18 +424,20 @@ def test_receiver_refuses(edifact_fault_case):
 
 def my_receiver_accepts(data: bytes) -> bool:
     try:
-        return edifact.parse(data).validate().ok
+        return edifact.parse(data, decode=False).validate().ok
     except edifact.EdifactError:
         return False
 ```
 
-The plugin is opt-in: importing `edifact` does not import pytest.
+`decode=False` makes an encoding the package cannot read (`E031`, `E039`,
+`E062`) a finding of the report instead of a `ParseError`. The plugin is opt-in:
+importing `edifact` does not import pytest.
 
 ## Concurrency
 
 Parsing, scanning, validating, acknowledging and building release the GIL, and
 large results are freed without it. A stream reads a file object in chunks of
 up to 1 MiB through `read1` where the object has it, so a pipe yields segments
-as they arrive. An `Interchange`
-and its views are immutable and safe to read from many threads; parse separate
-inputs on separate threads to use several cores.
+as they arrive. An `Interchange` and its views are immutable and safe to read
+from many threads; iterators, `FeedParser` and the builders may be shared too.
+Parse separate inputs on separate threads to use several cores.

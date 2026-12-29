@@ -58,6 +58,7 @@
 //! you can see alongside the rest of the report, or suppress. The writer, which
 //! produces outbound data, refuses such a value outright.
 
+use crate::ServiceStringAdvice;
 use crate::error::EdifactError;
 use std::borrow::Cow;
 use std::io::Read;
@@ -636,13 +637,18 @@ impl<R: Read> Read for DecodingReader<R> {
                 return Ok(written);
             }
             if self.src_pos == self.src.len() {
-                self.src.clear();
+                // Hand out what is decoded before asking for more: the next
+                // read may block or fail.
+                if written > 0 {
+                    return Ok(written);
+                }
                 self.src_pos = 0;
                 self.src.resize(8192, 0);
-                let n = self.inner.read(&mut self.src)?;
-                self.src.truncate(n);
-                if n == 0 {
-                    return Ok(written);
+                let read = self.inner.read(&mut self.src);
+                // A failed read leaves no source bytes behind.
+                self.src.truncate(*read.as_ref().unwrap_or(&0));
+                if read? == 0 {
+                    return Ok(0);
                 }
             }
 
@@ -753,7 +759,7 @@ impl<R: Read> Read for DecodingReader<R> {
 /// # Ok::<(), edifact::EdifactError>(())
 /// ```
 pub fn sniff_encoding(input: &[u8]) -> Result<Option<Encoding>, EdifactError> {
-    match sniff(input, true)? {
+    match sniff(input, true, None)? {
         Sniff::Found { encoding, .. } => Ok(Some(encoding)),
         Sniff::NoUnb | Sniff::Undecided => Ok(None),
     }
@@ -773,17 +779,21 @@ enum Sniff {
     Found { encoding: Encoding, prologue: usize },
     /// No `UNB`: the input is a fragment, a bare message or only prologue.
     NoUnb,
-    /// The head seen so far is prologue (or `UNA` and whitespace) past the
-    /// window's end, and more input may follow: any byte that is not
-    /// whitespace is refused.
+    /// The head seen so far does not say, and more input may follow. With a
+    /// whole sniff window seen it is prologue (or `UNA` and whitespace) past the
+    /// window's end, and any byte that is not whitespace is refused.
     Undecided,
 }
 
 /// [`sniff_encoding`] over `input`, which is the whole interchange when
-/// `complete`, or else the head of a stream at least `2 * SNIFF_PROBE_BYTES`
-/// long.
-fn sniff(input: &[u8], complete: bool) -> Result<Sniff, EdifactError> {
-    let only_prologue = || {
+/// `complete`, or else the head of a stream: [`Sniff::Undecided`] then asks for
+/// more of it. `chars` replace the service characters the input states.
+fn sniff(
+    input: &[u8],
+    complete: bool,
+    chars: Option<ServiceStringAdvice>,
+) -> Result<Sniff, EdifactError> {
+    let without_unb = || {
         if complete {
             Sniff::NoUnb
         } else {
@@ -791,14 +801,19 @@ fn sniff(input: &[u8], complete: bool) -> Result<Sniff, EdifactError> {
         }
     };
     let (prologue, head) = crate::tokenizer::classify_head(input);
+    let partial_mark = !input.is_empty() && b"\xEF\xBB\xBF".starts_with(input);
+    if !complete && (partial_mark || matches!(head, crate::tokenizer::Head::TruncatedUna)) {
+        return Ok(Sniff::Undecided);
+    }
     if prologue > SNIFF_PROBE_BYTES {
         return if prologue == input.len() {
-            Ok(only_prologue())
+            Ok(without_unb())
         } else {
             Err(sniff_window_exceeded(prologue))
         };
     }
-    let ssa = crate::tokenizer::ServiceStringAdvice::from_bytes(input)?;
+    let ssa = ServiceStringAdvice::from_bytes(input)?;
+    let ssa = chars.unwrap_or(ssa);
     let mut pos = prologue;
     if let crate::tokenizer::Head::Una(_) = head {
         pos += 9;
@@ -807,7 +822,7 @@ fn sniff(input: &[u8], complete: bool) -> Result<Sniff, EdifactError> {
         }
     }
     if pos == input.len() {
-        return Ok(only_prologue());
+        return Ok(without_unb());
     }
     let window_end = prologue + SNIFF_PROBE_BYTES;
     if pos >= window_end {
@@ -826,7 +841,7 @@ fn sniff(input: &[u8], complete: bool) -> Result<Sniff, EdifactError> {
         return if cut {
             Err(sniff_window_exceeded(pos))
         } else {
-            Ok(Sniff::NoUnb)
+            Ok(without_unb())
         };
     }
     let start = pos + 4;
@@ -837,6 +852,7 @@ fn sniff(input: &[u8], complete: bool) -> Result<Sniff, EdifactError> {
     {
         Some(i) => start + i,
         None if cut => return Err(sniff_window_exceeded(start)),
+        None if !complete => return Ok(Sniff::Undecided),
         None => window.len(),
     };
     let s001 = std::str::from_utf8(&window[start..end])
@@ -877,8 +893,8 @@ fn sniff_window_exceeded(offset: usize) -> EdifactError {
 ///
 /// # Resource bounds
 ///
-/// Reads at most 8 KiB before returning — the sniff window of a 4 KiB prologue
-/// and the 4 KiB after it — then holds that head and one 8 KiB decoding buffer.
+/// Reads until S001 is complete, at most 8 KiB — the sniff window of a 4 KiB
+/// prologue and the 4 KiB after it — then holds that head and one 8 KiB decoding buffer.
 /// It applies no limit of its own: bound the parse
 /// with [`from_reader_with_config`][crate::from_reader_with_config], whose
 /// limits then count **decoded** bytes (up to twice the raw length for
@@ -910,22 +926,37 @@ fn sniff_window_exceeded(offset: usize) -> EdifactError {
 /// the first byte that is not whitespace.
 #[allow(clippy::type_complexity)]
 pub fn decode_reader<R: Read>(
-    mut reader: R,
+    reader: R,
 ) -> Result<DecodingReader<std::io::Chain<std::io::Cursor<Vec<u8>>, R>>, EdifactError> {
+    decode_reader_with(reader, None)
+}
+
+/// The sniffed head of a stream, then the stream.
+pub(crate) type HeadThenRest<R> = std::io::Chain<std::io::Cursor<Vec<u8>>, R>;
+
+/// [`decode_reader`] with service characters that replace the input's.
+pub(crate) fn decode_reader_with<R: Read>(
+    mut reader: R,
+    chars: Option<ServiceStringAdvice>,
+) -> Result<DecodingReader<HeadThenRest<R>>, EdifactError> {
     let mut head = vec![0u8; 2 * SNIFF_PROBE_BYTES];
     let mut filled = 0;
-    while filled < head.len() {
-        // `read` is free to return short; loop until the head is full or the
-        // stream ends, or a `UNB` split across two reads would go unnoticed.
-        match reader.read(&mut head[filled..])? {
-            0 => break,
-            n => filled += n,
+    // Stop as soon as the head says: a live source may send nothing more until
+    // it is answered.
+    let sniffed = loop {
+        match reader.read(&mut head[filled..]) {
+            Ok(0) => break sniff(&head[..filled], true, chars)?,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
         }
-    }
-    let complete = filled < head.len();
+        match sniff(&head[..filled], false, chars)? {
+            Sniff::Undecided if filled < head.len() => {}
+            sniffed => break sniffed,
+        }
+    };
     head.truncate(filled);
 
-    let sniffed = sniff(&head, complete)?;
     let seen = head.len();
     let mut decoding =
         Encoding::from(Charset::UnoY).decoding_reader(std::io::Cursor::new(head).chain(reader));
@@ -963,7 +994,7 @@ pub fn decode_reader<R: Read>(
 ///
 /// As [`sniff_encoding`] and [`Encoding::decode`]; offsets index `input`.
 pub fn decode_interchange(input: &[u8]) -> Result<Cow<'_, [u8]>, EdifactError> {
-    let Sniff::Found { encoding, prologue } = sniff(input, true)? else {
+    let Sniff::Found { encoding, prologue } = sniff(input, true, None)? else {
         return Ok(Cow::Borrowed(input));
     };
     transcode_after_prologue(input, encoding, prologue)
@@ -1006,7 +1037,7 @@ pub fn decode_interchange(input: &[u8]) -> Result<Cow<'_, [u8]>, EdifactError> {
 /// As [`sniff_encoding`], plus [`EdifactError::CharacterNotInRepertoire`] for
 /// the first character the bytes cannot carry, with its byte offset in `text`.
 pub fn encode_interchange(text: &str) -> Result<Cow<'_, [u8]>, EdifactError> {
-    let Sniff::Found { encoding, prologue } = sniff(text.as_bytes(), true)? else {
+    let Sniff::Found { encoding, prologue } = sniff(text.as_bytes(), true, None)? else {
         return Ok(Cow::Borrowed(text.as_bytes()));
     };
     let (head, rest) = text.split_at(prologue);
@@ -1041,8 +1072,11 @@ pub(crate) fn offset_in_text(error: EdifactError, base: usize) -> EdifactError {
 /// A payload that is UTF-8 unchanged (`UNOA`, `UNOB`, `UNOY`) is left for the
 /// parser to validate, as [`DecodingReader`] leaves it, so the slice and reader
 /// paths report the same first error.
-pub(crate) fn decode_for_parse(input: &[u8]) -> Result<Cow<'_, [u8]>, EdifactError> {
-    match sniff(input, true)? {
+pub(crate) fn decode_for_parse(
+    input: &[u8],
+    chars: Option<ServiceStringAdvice>,
+) -> Result<Cow<'_, [u8]>, EdifactError> {
+    match sniff(input, true, chars)? {
         Sniff::Found { encoding, prologue } if !encoding.passes_utf8() => {
             transcode_after_prologue(input, encoding, prologue)
         }

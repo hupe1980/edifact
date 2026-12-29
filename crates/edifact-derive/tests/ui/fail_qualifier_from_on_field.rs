@@ -1,25 +1,16 @@
+use edifact::EdifactDeserialize;
+
 /// Trybuild fail: `qualifier_from` combined with `composite` on a field is
 /// invalid (qualifier_from is a segment-level attribute, not a field-level one).
 ///
 /// This test verifies that an attempt to use `qualifier_from` in a field-level
 /// position produces a clear compile error.
-#[path = "support.rs"]
-mod support;
-
-pub use support::edifact::{
-    Element, EdifactDeserialize, EdifactError, EdifactEvent, EdifactSegmentTag,
-    EdifactSerialize, EventEmitter, Segment,
-    SegmentSliceExt};
-
-extern crate self as edifact;
-
-use edifact_derive::EdifactDeserialize as DeriveEdifactDeserialize;
-
 /// `qualifier_from` must not appear on a field attribute — only on the struct.
-#[derive(DeriveEdifactDeserialize)]
+#[derive(EdifactDeserialize)]
 #[edifact(segment = "RFF")]
 struct Reference {
     #[edifact(element = 0, qualifier_from = 1)]
-    qualifier: String}
+    qualifier: String,
+}
 
 fn main() {}

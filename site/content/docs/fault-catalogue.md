@@ -1,7 +1,10 @@
 +++
 title = "Fault Catalogue"
-description = "One deliberately wrong EDIFACT interchange per fault the parser and envelope find in the bytes, with its stable code, byte offset, DE 0085 syntax error and CONTRL level: test fixtures for receivers in any language."
+description = "Broken EDIFACT interchanges for testing a receiver in any language, each with its error code, byte offset and expected CONTRL."
 weight = 115
+
+[extra]
+seo_title = "EDIFACT test files: a catalogue of broken interchanges"
 +++
 
 A receiver built on `edifact`, or one written in another language, has to
@@ -30,7 +33,7 @@ Feature `faults` (off by default, no dependencies) adds `edifact::faults`:
 
 ```toml
 [dev-dependencies]
-edifact = { version = "0.24", features = ["faults"] }
+edifact = { version = "0.25", features = ["faults"] }
 ```
 
 Run every case through your receiver and compare with what the crate

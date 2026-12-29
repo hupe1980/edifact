@@ -1,0 +1,5 @@
+error: field `buyer`: #[edifact(qualifier = ...)] cannot be combined with #[edifact(group)]; put it on the trigger, the first field of the group struct
+  --> tests/ui/fail_group_field_qualifier.rs:17:22
+   |
+17 |     #[edifact(group, qualifier = "BY")]
+   |                      ^^^^^^^^^

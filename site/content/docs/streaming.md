@@ -1,15 +1,16 @@
 +++
 title = "Streaming"
-description = "Process large interchanges one segment or one message at a time with reader iterators, message windows, and typed extraction."
+description = "Process large EDIFACT files one segment or message at a time with reader iterators, message windows and typed extraction."
 weight = 60
+
+[extra]
+seo_title = "Stream large EDIFACT files in Rust"
 +++
 
 Process large interchanges one segment or one message at a time. Reader APIs
 pull from a `std::io::Read`; `FeedParser` is pushed bytes as they arrive and
 does no I/O, for async runtimes and callback-driven sources
 ([Async Integration](@/docs/async-integration.md)).
-
----
 
 ## API overview
 
@@ -45,8 +46,6 @@ for window in message_windows_from_reader_with_config(input, config) {
 # Ok::<(), edifact::EdifactError>(())
 ```
 
----
-
 ## Segment-level streaming
 
 ### `from_reader` — raw segment stream
@@ -67,8 +66,6 @@ fn main() -> Result<(), edifact::EdifactError> {
 ```
 
 Each `OwnedSegment` is dropped before the next is parsed.
-
----
 
 ## Message windows
 
@@ -116,8 +113,6 @@ fn main() -> Result<(), edifact::EdifactError> {
 window over `max_message_bytes` is `E036`; reader I/O errors are `Io`. The
 iterator then ends.
 
----
-
 ## Typed streaming — extract matching segments
 
 `deserialize_each` yields one `T` per segment `T` matches and skips the rest:
@@ -164,8 +159,6 @@ assert_eq!(all.len(), 2);
 # Ok::<(), edifact::EdifactError>(())
 ```
 
----
-
 ## Message-level typed streaming
 
 `deserialize_messages_from_reader` deserializes each `UNH`…`UNT` window into a
@@ -207,8 +200,6 @@ assert_eq!(messages[1].bgm.as_ref().unwrap().doc_id, "PO-002");
 
 The window's `OwnedSegment`s go straight to `T::edifact_deserialize`, with no
 conversion. Memory is one window plus the `T`.
-
----
 
 ## Progressive (per-window) validation
 
@@ -257,8 +248,6 @@ for result in message_windows_from_reader(input) {
 
 Full example: [`cookbook_streamed_progressive_validation.rs`](https://github.com/hupe1980/edifact/tree/main/crates/edifact/examples/cookbook_streamed_progressive_validation.rs).
 
----
-
 ## Manual window assembly with `from_reader`
 
 For custom boundaries, group the raw segment stream yourself:
@@ -298,8 +287,6 @@ for result in from_reader(input) {
 }
 # Ok::<(), edifact::EdifactError>(())
 ```
-
----
 
 ## Decoding a stream without making it eager
 
@@ -344,8 +331,6 @@ buffer: `decode_interchange`, then `from_bytes`.
 
 Use the decoding entry points by default: a `UNOC` test corpus stored as UTF-8
 parses without them, and the first conformant partner message fails.
-
----
 
 ## Next steps
 

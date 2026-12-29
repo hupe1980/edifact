@@ -124,7 +124,8 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Extract every item named in a `use edifact::...;` statement.
+/// Extract every crate-root item named in a `use edifact::...;` statement; of
+/// `use edifact::module::...;` that is the module.
 ///
 /// Handles both single-line and brace-wrapped multi-line imports, and strips the
 /// rustdoc hidden-line marker so `# use ...` setup lines are covered too.
@@ -150,6 +151,11 @@ fn imported_names(source: &str) -> BTreeSet<String> {
         let stmt = rest[..end].trim();
         rest = &rest[end + 1..];
 
+        // `module::{A, B}` names the module, not its items.
+        let stmt = match stmt.split_once("::{") {
+            Some((module, _)) if !module.starts_with('{') => module,
+            _ => stmt,
+        };
         let body = stmt
             .strip_prefix('{')
             .and_then(|s| s.strip_suffix('}'))

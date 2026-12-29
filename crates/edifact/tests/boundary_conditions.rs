@@ -299,3 +299,28 @@ fn space_repetition_separator_sentinel_is_accepted() {
     // Space at UNA position 7 means "not used".
     parse(b"UNA:+.? 'BGM+220'").expect("the conventional UNA must parse");
 }
+
+#[test]
+fn the_first_error_is_the_last_item_of_every_parse_path() {
+    let input = b"BGM+220'bad+1'DTM+137'LIN+1'";
+    let mut tokens = edifact::Parser::new(edifact::Tokenizer::new(
+        input,
+        edifact::ServiceStringAdvice::default(),
+    ));
+    let mut slice = edifact::from_bytes(input);
+    let mut reader = edifact::from_reader(&input[..]);
+    for items in [
+        std::iter::from_fn(|| tokens.next().map(|r| r.is_ok()))
+            .take(9)
+            .collect::<Vec<_>>(),
+        std::iter::from_fn(|| slice.next().map(|r| r.is_ok()))
+            .take(9)
+            .collect(),
+        std::iter::from_fn(|| reader.next().map(|r| r.is_ok()))
+            .take(9)
+            .collect(),
+    ] {
+        assert_eq!(items, [true, false]);
+    }
+    assert!(tokens.next().is_none() && slice.next().is_none() && reader.next().is_none());
+}

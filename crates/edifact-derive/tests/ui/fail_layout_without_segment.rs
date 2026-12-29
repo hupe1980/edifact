@@ -1,18 +1,10 @@
-#[path = "support.rs"]
-mod support;
-
-pub use support::edifact::{
-    EdifactDeserialize, EdifactError, EdifactEvent, EdifactSegmentTag, EdifactSerialize, Element,
-    EventEmitter, Segment, SegmentSliceExt};
-
-extern crate self as edifact;
-
-use edifact_derive::EdifactDeserialize as DeriveEdifactDeserialize;
+use edifact::EdifactDeserialize;
 
 // `layout` describes one segment, so it needs `segment` to say which.
-#[derive(DeriveEdifactDeserialize)]
+#[derive(EdifactDeserialize)]
 #[edifact(layout = SOME_LAYOUT)]
 struct Message {
-    doc_name_code: String}
+    doc_name_code: String,
+}
 
 fn main() {}

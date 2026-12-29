@@ -3,33 +3,22 @@
 //! The `required` attribute applies only to segment struct element fields.  On a
 //! message struct the attribute would be silently ignored, so the macro rejects
 //! it at compile time with a clear diagnostic.
-#[path = "support.rs"]
-mod support;
+use edifact::{EdifactDeserialize, EdifactSerialize};
 
-pub use support::edifact::{
-    EdifactDeserialize, EdifactError, EdifactEvent, EdifactSegmentTag, EdifactSerialize,
-    EventEmitter, Segment,
-    SegmentSliceExt};
-
-extern crate self as edifact;
-pub use support::edifact::helpers;
-
-use edifact_derive::{
-    EdifactDeserialize as DeriveEdifactDeserialize,
-    EdifactSerialize as DeriveEdifactSerialize};
-
-#[derive(DeriveEdifactSerialize, DeriveEdifactDeserialize)]
+#[derive(EdifactSerialize, EdifactDeserialize)]
 #[edifact(segment = "BGM")]
 struct BgmSegment {
     #[edifact(element = 0)]
-    doc_id: String}
+    doc_id: String,
+}
 
 /// Message struct — `#[edifact(required)]` on an `Option` field here should be
 /// rejected because the semantics are unimplemented and the attribute would be
 /// silently ignored.
-#[derive(DeriveEdifactDeserialize)]
+#[derive(EdifactDeserialize)]
 struct OrdersMessage {
     #[edifact(required)]
-    bgm: Option<BgmSegment>}
+    bgm: Option<BgmSegment>,
+}
 
 fn main() {}

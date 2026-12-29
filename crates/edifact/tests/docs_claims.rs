@@ -126,3 +126,106 @@ fn guides_quote_default_limits() {
         );
     }
 }
+
+/// Every file below `dir` whose name ends in one of `extensions`.
+fn files(dir: &Path, extensions: &[&str], out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("a directory") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            files(&path, extensions, out);
+        } else if path
+            .extension()
+            .is_some_and(|e| extensions.iter().any(|x| e == *x))
+        {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn every_example_in_the_docs_is_compiled() {
+    let mut sources = Vec::new();
+    files(&root().join("src"), &["rs"], &mut sources);
+    files(&root().join("../edifact-derive/src"), &["rs"], &mut sources);
+    files(&root().join("../../site/content"), &["md"], &mut sources);
+    for path in sources {
+        for (line, text) in read(&path).lines().enumerate() {
+            let fence = text.trim_start_matches(['/', '!', ' ']);
+            assert!(
+                !(fence.starts_with("```") && fence.contains("ignore")),
+                "{}:{} is not compiled",
+                path.display(),
+                line + 1
+            );
+        }
+    }
+}
+
+#[test]
+fn the_threat_model_names_tests_that_exist() {
+    let mut tests = std::collections::HashMap::new();
+    let mut paths = Vec::new();
+    files(&root().join("tests"), &["rs"], &mut paths);
+    files(&root().join("../../python/tests"), &["py"], &mut paths);
+    for path in paths {
+        let name = path.file_name().and_then(|n| n.to_str()).expect("UTF-8");
+        tests.insert(name.to_owned(), read(&path));
+    }
+    let model = read(&root().join("THREAT_MODEL.md"));
+    let mut checked = 0;
+    for row in model.lines().filter(|l| l.starts_with("| E-")) {
+        let evidence = row.trim_end_matches(['|', ' ']).rsplit(" | ").next();
+        let mut file = None;
+        for item in evidence.unwrap_or_default().split([',', ';']) {
+            let Some((prefix, path)) = item.trim().split_once("::") else {
+                continue;
+            };
+            if prefix.contains('`') {
+                continue; // an in-crate test
+            }
+            if !prefix.is_empty() {
+                file = Some(prefix.rsplit('/').next().unwrap_or(prefix));
+            }
+            let name = path.split([' ', '`', '(']).next().unwrap_or(path);
+            let name = name.rsplit("::").next().unwrap_or(name);
+            let text = file.and_then(|f| tests.get(f));
+            assert!(
+                text.is_some_and(|t| t.contains(&format!(" {name}("))),
+                "the threat model names {file:?}::{name}, which does not exist"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 100, "only {checked} names were read");
+}
+
+#[test]
+fn llms_txt_and_the_readme_list_every_guide() {
+    let mut guides = Vec::new();
+    files(
+        &root().join("../../site/content/docs"),
+        &["md"],
+        &mut guides,
+    );
+    let llms = read(&root().join("../../site/static/llms.txt"));
+    let readme = read(&root().join("../../README.md"));
+    for path in guides {
+        let slug = path.file_stem().and_then(|n| n.to_str()).expect("UTF-8");
+        if slug == "_index" {
+            continue;
+        }
+        let page = read(&path);
+        let description = page
+            .lines()
+            .find_map(|l| l.strip_prefix("description = \""))
+            .expect("a description")
+            .trim_end_matches('"');
+        assert!(description.chars().count() <= 160, "{slug}: too long");
+        let url = format!("https://hupe1980.github.io/edifact/docs/{slug}/");
+        assert!(readme.contains(&url), "README.md lacks {slug}");
+        assert!(
+            llms.contains(&format!("({url}): {description}")),
+            "llms.txt lacks {slug} or its description"
+        );
+    }
+}

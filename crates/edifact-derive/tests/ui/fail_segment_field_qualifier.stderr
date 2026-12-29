@@ -1,5 +1,5 @@
-error: field `party_id`: #[edifact(qualifier = ...)] is only valid on message struct fields
-  --> tests/ui/fail_segment_field_qualifier.rs:15:15
-   |
-15 |     #[edifact(qualifier = "MS")]
-   |               ^^^^^^^^^
+error: field `party_id`: #[edifact(qualifier = ...)] is only valid on message and group struct fields
+ --> tests/ui/fail_segment_field_qualifier.rs:6:15
+  |
+6 |     #[edifact(qualifier = "MS")]
+  |               ^^^^^^^^^

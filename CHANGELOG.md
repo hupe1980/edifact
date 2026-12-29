@@ -10,6 +10,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-29
+
+Implementation guides as data, segment groups in the derive, and one reading of
+the standard on every path: service characters that may be absent, checks per
+repetition, `CONTRL` faults in message order. Breaking changes are listed under
+**Migration**.
+
+### Added
+
+- `guide`: an implementation guide as a value (`GuideDef`, `Guide`), checked
+  against a message in one pass: places, order, counts, statuses,
+  representations and codes, with a per-place hook. JSON form with `serde`.
+- Derive: `#[edifact(group = "SG25")]` structs and `#[edifact(group)]` fields
+  (`T`, `Option<T>`, `Vec<T>`); a segment that fits no field is an error unless
+  the message struct has `allow_unplaced`. Trait `EdifactGroup`.
+- `GroupResolution::root` and `GroupInstance` read a message by its schema;
+  `SegmentPlace::of::<T>()` places the segments of a derived struct.
+- `Status` has `R`, `A`, `D`, `O` and `N`; `Repr::check` with `ReprFault`.
+- `NotUsed` (`E074`), `ReleaseCharacterNotDeclared` (`E075`).
+- UNH S009 DE 0110 and DE 0113 on `MessageIdentifier`, `MessageIdentity`,
+  `MessageEnvelope`, and copied to the `UCM` of a `CONTRL`; the internal
+  identifications of S002 and S003 copied to the `UCI`.
+- `DecimalFloat` implements `Display` and `FromStr`.
+- `ServiceStringAdvice::to_bytes`.
+- Python: `Guide` and `validate(guide=)`; `decode=` on `recover`, `acknowledge`
+  and `FeedParser`; `int` and `Decimal` in `MessageBuilder.segment`; pickling of
+  `Segment` and `Header`; `index` and `count` on sequences; optional trailing
+  model fields.
+- CI: tests on macOS and Windows, a coverage floor, weekly coverage-guided
+  fuzzing. Actions are pinned by commit.
+
+### Fixed
+
+- `ServiceStringAdvice` takes a space in a `UNA` as "none" for the repetition
+  separator and the release character; the byte is then ordinary text.
+- The writer uses `*` after a version 4 `UNB` without a `UNA`, as a reader does,
+  and refuses envelope segments inside a message and an open group at
+  `end_interchange`.
+- Every iterator ends at its first error; `Parser` read on.
+- `decode_reader` returns once `UNB` S001 is complete instead of waiting for
+  8 KiB, which stalled live sources; it honours configured service characters.
+- `FeedParser` takes linear time on input in small chunks.
+- `DirectoryValidator` checks every occurrence of a repeating element, not only
+  the first. Rules of a profile pack run per message, not over the interchange.
+- Findings of the envelope and syntax layers carry the span of their segment;
+  a code finding names its component.
+- `CONTRL`: faults are reported in message order, one `UCS` per segment; a
+  missing segment is placed on its message; rule findings map by their kind.
+- A duplicate message is one with the same reference *and* identifier within its
+  group; a duplicate group one with the same parties and reference.
+- Derive: qualifiers of `Option<T>` fields, `Option` composites and empty
+  `repeat` lists round-trip; a composite sharing an element with a field is a
+  compile error; decimals use the decimal mark; a repetition no field holds is
+  `E047`; generated code is free of warnings on Rust 1.88.
+- Python: `acknowledge` and `recover` refused interchanges that are not UTF-8;
+  two deadlocks when threads share an iterator or a builder.
+
+### Migration
+
+| 0.24 | 0.25 |
+|---|---|
+| `#[edifact(group)] lines: Vec<Lin>` for repeated segments | `lines: Vec<Lin>` |
+| `#[edifact(segment = "NAD", qualifier = "M*")]` | Needs a field at element 0, which holds the code |
+| `ServiceStringAdvice { release_char: b'?', repetition_sep: b' ', .. }` | `release_char: Some(b'?')`, `repetition_sep: None`; `is_repetition_active()` is `repetition_sep.is_some()` |
+| `EdifactError::InvalidCodeValue { .. }` | Has a `component_index` |
+| `FromReaderIter<R>`, `from_reader_stream` | `OwnedSegmentStream<BufReader<R>>`, `from_reader` |
+| `interchange.is_test()`, `.ack_requested()` | Fields `test_indicator`, `acknowledgement_requested` of the header |
+| `emit_sparse_segment`, `Writer::escape_value` | `Writer::write_elements` |
+| `min` or `max` on a trigger `SegmentPlace` | On the group (`E071` otherwise) |
+| `Vec<T>` without `repeat` in a segment struct | `#[edifact(repeat)]` |
+| Python `Header.prepared(century=…)` | `Header.prepared` |
+| Python `parse(data)` read bytes as UTF-8 | Decodes by the `UNB`; `decode=False` reads UTF-8 |
+| Python `Interchange.messages` left out a message without `UNT` | Listed, with `Message.complete` `False` |
+| Python `ParseError` `E010` for a failing file | The file's own exception, or `OSError` |
+| Python models converted loosely | Only ISO 9735 numbers; a value that would lose data is refused |
+
 ## [0.24.0] — 2026-12-19
 
 The wire encoding is a value: `Encoding` holds the repertoire (DE 0001) and
@@ -2249,7 +2325,9 @@ Initial public release.  See commit history for full details.
 
 ---
 
-[Unreleased]: https://github.com/hupe1980/edifact/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/hupe1980/edifact/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/hupe1980/edifact/compare/v0.24.0...v0.25.0
+[0.24.0]: https://github.com/hupe1980/edifact/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/hupe1980/edifact/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/hupe1980/edifact/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/hupe1980/edifact/compare/v0.20.0...v0.21.0

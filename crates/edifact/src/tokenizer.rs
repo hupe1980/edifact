@@ -34,30 +34,33 @@ pub struct ServiceStringAdvice {
     pub element_sep: u8,
     /// Component data element separator (default `:`; `UNA` position 010)
     pub component_sep: u8,
-    /// Release character (default `?`; `UNA` position 040)
-    pub release_char: u8,
+    /// Release character (default `?`; `UNA` position 040).
+    ///
+    /// `None` means **not used**, the space syntax versions 1–3 allow in this
+    /// position: no byte is then an escape, and a writer refuses a value that
+    /// holds a service character ([`EdifactError::ReleaseCharacterNotDeclared`]).
+    pub release_char: Option<u8>,
     /// Decimal mark (`UNA` position 030), default `.`.
     ///
     /// **Ignored on receipt.** ISO 9735-1 Annex B keeps this position only for
     /// upward compatibility with earlier syntax versions and states that the
     /// character transferred here "shall be ignored by the recipient"; §10
     /// instead allows the full stop *or* the comma per individual numeric value.
-    /// It is therefore neither validated nor used for splitting — it is
+    /// It is therefore only required to be ASCII, and never used for splitting — it is
     /// preserved so a writer can round-trip the `UNA` it was given, and so
     /// [`DecimalFloat`][crate::ser::DecimalFloat] has a house style to format
     /// with.
     pub decimal_mark: u8,
     /// Repetition separator (`UNA` position 050), introduced by syntax version 4.
     ///
-    /// A space (`0x20`) means **not used**: that is what versions 1–3 put in this
+    /// `None` means **not used**, a space in the `UNA`: that is what versions 1–3 put in this
     /// reserved position, and version 4 forbids a space here precisely because
     /// the position now carries a real separator.
     ///
     /// When the separator is active the tokenizer splits on it: a data element
     /// carrying `ON:1*ON:2` becomes one element with two repetitions rather than
-    /// one repetition whose second component is the literal text `1*ON`.  Use
-    /// [`is_repetition_active`][Self::is_repetition_active] to test for this.
-    pub repetition_sep: u8,
+    /// one repetition whose second component is the literal text `1*ON`.
+    pub repetition_sep: Option<u8>,
     /// Segment terminator (default `'`; `UNA` position 060)
     pub segment_term: u8,
 }
@@ -67,13 +70,13 @@ impl Default for ServiceStringAdvice {
         Self {
             element_sep: b'+',
             component_sep: b':',
-            release_char: b'?',
+            release_char: Some(b'?'),
             decimal_mark: b'.',
             // Inactive until the interchange is known to be syntax version 4 —
             // see `for_syntax_version`.  Defaulting to the §5.1 asterisk would
             // split every unescaped `*` in a version 3 interchange, where `*` is
             // an ordinary level A character and not a service character at all.
-            repetition_sep: b' ',
+            repetition_sep: None,
             segment_term: b'\'',
         }
     }
@@ -99,8 +102,7 @@ impl ServiceStringAdvice {
     /// - [`EdifactError::UnexpectedEof`] at the input length when a `UNA` is
     ///   cut short — fewer than six bytes follow the three letters.
     /// - [`EdifactError::InvalidUna`] when a `UNA` is present but its active
-    ///   service characters are not mutually distinct printable
-    ///   non-alphanumeric ASCII. See [`is_valid`][Self::is_valid] for the exact
+    ///   service characters are not mutually distinct usable characters. See [`is_valid`][Self::is_valid] for the exact
     ///   rule.
     ///
     /// This is the **safe, default constructor** — always use this for input from
@@ -193,10 +195,36 @@ impl ServiceStringAdvice {
             component_sep: una[0],
             element_sep: una[1],
             decimal_mark: una[2],
-            release_char: una[3],
-            repetition_sep: una[4],
+            release_char: used(una[3]),
+            repetition_sep: used(una[4]),
             segment_term: una[5],
         }
+    }
+
+    /// The six bytes that follow `UNA`, in Annex A order; a character not used
+    /// is a space.
+    ///
+    /// ```
+    /// use edifact::ServiceStringAdvice;
+    ///
+    /// assert_eq!(&ServiceStringAdvice::default().to_bytes(), b":+.? '");
+    /// ```
+    #[must_use]
+    pub const fn to_bytes(&self) -> [u8; 6] {
+        const fn or_space(byte: Option<u8>) -> u8 {
+            match byte {
+                Some(byte) => byte,
+                None => b' ',
+            }
+        }
+        [
+            self.component_sep,
+            self.element_sep,
+            self.decimal_mark,
+            or_space(self.release_char),
+            or_space(self.repetition_sep),
+            self.segment_term,
+        ]
     }
 
     /// The ISO 9735-1 §5.1 defaults for a given syntax version.
@@ -215,101 +243,86 @@ impl ServiceStringAdvice {
     /// ```
     /// use edifact::{ServiceStringAdvice, SyntaxVersion};
     ///
-    /// let advice = |v| ServiceStringAdvice::for_syntax_version(v).is_repetition_active();
-    /// assert!(advice(Some(SyntaxVersion::V4)));
-    /// assert!(!advice(Some(SyntaxVersion::V3)));
-    /// assert!(!advice(Some(SyntaxVersion::X)));
-    /// assert!(!advice(None));
+    /// let advice = |v| ServiceStringAdvice::for_syntax_version(v).repetition_sep;
+    /// assert_eq!(advice(Some(SyntaxVersion::V4)), Some(b'*'));
+    /// assert_eq!(advice(Some(SyntaxVersion::V3)), None);
+    /// assert_eq!(advice(Some(SyntaxVersion::X)), None);
+    /// assert_eq!(advice(None), None);
     /// ```
     #[must_use]
     pub const fn for_syntax_version(version: Option<crate::SyntaxVersion>) -> Self {
         Self {
             element_sep: b'+',
             component_sep: b':',
-            release_char: b'?',
+            release_char: Some(b'?'),
             decimal_mark: b'.',
             repetition_sep: match version {
-                Some(version) if version.repetition_by_default() => b'*',
-                _ => b' ',
+                Some(version) if version.repetition_by_default() => Some(b'*'),
+                _ => None,
             },
             segment_term: b'\'',
         }
     }
 
-    /// Return `true` if all **active** service characters are mutually distinct
-    /// and printable, non-alphanumeric ASCII.
+    /// Return `true` if the service characters in use are mutually distinct and
+    /// each can be one.
     ///
-    /// The active set is the component separator, element separator, release
-    /// character, segment terminator, and — when it is not the space "not used"
-    /// sentinel — the repetition separator.  Each must be in `0x21..=0x7E`
-    /// excluding `0-9A-Za-z`, and all must differ pairwise.
+    /// The characters in use are the component separator, element separator,
+    /// segment terminator, and the release character and repetition separator
+    /// when they are `Some`. Each must be a graphic, non-alphanumeric ASCII
+    /// character (`0x21..=0x7E` without `0-9A-Za-z`) or one of the information
+    /// separators IS1, IS3 and IS4 (`0x1F`, `0x1D`, `0x1C`), the service
+    /// characters of `UNOB` in syntax versions 1–3.
     ///
-    /// Alphanumerics are excluded because segment tags are always three ASCII
-    /// uppercase letters written verbatim (a tag cannot be escaped).  A delimiter
-    /// such as `N` would make `NAD` unrepresentable — the writer would emit a
-    /// premature terminator and the result would not reparse.  High bytes
-    /// (`>= 0x80`) are rejected because they would bisect multi-byte UTF-8
-    /// sequences, and DEL (`0x7F`) is a control character.
+    /// Alphanumerics are excluded because a segment tag is written verbatim and
+    /// cannot be escaped: a delimiter such as `N` would make `NAD`
+    /// unrepresentable. High bytes would bisect multi-byte UTF-8 sequences.
     ///
-    /// The **decimal mark is not checked at all**: ISO 9735-1 Annex B states that
-    /// the character in that position "shall be ignored by the recipient", and is
-    /// the one position where the standard permits a space.  Rejecting a `UNA`
-    /// over a character the standard tells receivers to ignore would fail
-    /// conformant interchanges for nothing.
+    /// The **decimal mark** only has to be ASCII: ISO 9735-1 Annex B states that
+    /// the character in that position "shall be ignored by the recipient".
     ///
     /// # Example
     ///
     /// ```
     /// use edifact::ServiceStringAdvice;
     ///
-    /// // A duplicated *active* character is fatal …
+    /// // A duplicated character in use is fatal …
     /// assert!(ServiceStringAdvice::from_bytes(b"UNA::.? '").is_err());
     /// // … but the ignored decimal-mark slot may hold anything, even a space.
-    /// assert!(ServiceStringAdvice::from_bytes(b"UNA:+ ? '")?.is_repetition_active() == false);
-    /// # Ok::<(), edifact::EdifactError>(())
+    /// assert!(ServiceStringAdvice::from_bytes(b"UNA:+ ? '").is_ok());
     /// ```
+    #[must_use]
     pub fn is_valid(&self) -> bool {
-        let printable_ascii = |b: u8| (0x21..=0x7E).contains(&b) && !b.is_ascii_alphanumeric();
-        // The decimal mark is ignored on receipt, so the only requirement is
-        // that it stay a single graphic ASCII byte — Annex B types it `an1`, and
-        // space is explicitly permitted in this one position.
-        if !(0x20..=0x7E).contains(&self.decimal_mark) {
-            return false;
-        }
-        let active: [u8; 5] = [
-            self.component_sep,
-            self.element_sep,
+        let usable = |b: u8| {
+            (b.is_ascii_graphic() && !b.is_ascii_alphanumeric()) || matches!(b, 0x1C | 0x1D | 0x1F)
+        };
+        let slots = [
+            Some(self.component_sep),
+            Some(self.element_sep),
+            Some(self.segment_term),
             self.release_char,
-            self.segment_term,
             self.repetition_sep,
         ];
-        // The repetition separator occupies the last slot and drops out of both
-        // checks when it holds the "not used" space.
-        let active = &active[..if self.is_repetition_active() { 5 } else { 4 }];
-        active.iter().all(|&b| printable_ascii(b))
-            && (0..active.len()).all(|i| active[i + 1..].iter().all(|&other| active[i] != other))
+        self.decimal_mark.is_ascii()
+            && slots.iter().enumerate().all(|(i, slot)| {
+                slot.is_none_or(|b| usable(b) && !slots[i + 1..].contains(&Some(b)))
+            })
     }
 
-    /// Returns `true` when this interchange declares a usable repetition
-    /// separator (`UNA` position 050, syntax version 4).
-    ///
-    /// A space there means "not used" — the reserved value carried by syntax
-    /// versions 1–3 — so it reports `false` and the tokenizer never splits on it.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use edifact::ServiceStringAdvice;
-    ///
-    /// assert!(!ServiceStringAdvice::default().is_repetition_active());
-    /// assert!(ServiceStringAdvice::from_bytes(b"UNA:+.?*'")?.is_repetition_active());
-    /// # Ok::<(), edifact::EdifactError>(())
-    /// ```
-    #[inline]
-    #[must_use]
-    pub const fn is_repetition_active(&self) -> bool {
-        self.repetition_sep != b' '
+    /// `self`, or [`EdifactError::InvalidUna`] when it is not
+    /// [valid](Self::is_valid).
+    pub(crate) fn checked(self) -> Result<Self, EdifactError> {
+        if self.is_valid() {
+            Ok(self)
+        } else {
+            Err(EdifactError::InvalidUna { offset: None })
+        }
     }
+}
+
+/// A `UNA` position that may be "not used", which a space states.
+const fn used(byte: u8) -> Option<u8> {
+    if byte == b' ' { None } else { Some(byte) }
 }
 
 /// The UTF-8 byte order mark, which real-world EDIFACT files acquire from
@@ -432,7 +445,7 @@ pub enum Token<'a> {
     ///
     /// Only produced when the active [`ServiceStringAdvice`] declares a
     /// repetition separator — see
-    /// [`is_repetition_active`][ServiceStringAdvice::is_repetition_active].
+    /// [`repetition_sep`][ServiceStringAdvice::repetition_sep].
     RepeatElement {
         /// Raw value of the repetition's first component.
         value: &'a str,
@@ -646,10 +659,9 @@ impl<'a> Tokenizer<'a> {
     /// the remaining one or two needles are searched separately and cached.
     #[inline]
     fn find_stop(&self, window: &[u8]) -> Option<usize> {
-        if self.ssa.is_repetition_active() {
-            memchr2(self.ssa.segment_term, self.ssa.repetition_sep, window)
-        } else {
-            memchr(self.ssa.segment_term, window)
+        match self.ssa.repetition_sep {
+            Some(repetition) => memchr2(self.ssa.segment_term, repetition, window),
+            None => memchr(self.ssa.segment_term, window),
         }
     }
 
@@ -691,7 +703,10 @@ impl<'a> Tokenizer<'a> {
             if stop_hit.is_some_and(|t| t < self.pos) {
                 stop_hit = self.find_stop(remaining).map(|i| self.pos + i);
             }
-            let hit_ect = memchr3(elem, comp, release, remaining);
+            let hit_ect = match release {
+                Some(release) => memchr3(elem, comp, release, remaining),
+                None => memchr2(elem, comp, remaining),
+            };
             let hit_stop = stop_hit.map(|t| t - self.pos);
             let hit = match (hit_ect, hit_stop) {
                 (None, None) => {
@@ -703,7 +718,7 @@ impl<'a> Tokenizer<'a> {
                 (Some(a), Some(b)) => a.min(b),
             };
             let b = remaining[hit];
-            if b == release {
+            if Some(b) == release {
                 // A release char must be followed by exactly one escaped byte.
                 // If it is the last byte in the buffer the sequence is malformed.
                 if self.pos + hit + 1 >= self.input.len() {
@@ -867,7 +882,7 @@ impl<'a> Iterator for Tokenizer<'a> {
                             Err(error) => return Some(Err(error)),
                         };
                         return Some(Ok(Token::ComponentElement { value, span }));
-                    } else if self.ssa.is_repetition_active() && b == self.ssa.repetition_sep {
+                    } else if Some(b) == self.ssa.repetition_sep {
                         self.pos += 1;
                         let (value, span) = match self.read_value() {
                             Ok(value) => value,
@@ -908,15 +923,14 @@ mod tests {
         // 4 is the version that has one.  Without a UNA, the only thing that can
         // say so is UNB S001 DE 0002.
         let v4 = ServiceStringAdvice::from_bytes(b"UNB+UNOC:4+S+R+260101:0900+IC1'").unwrap();
-        assert!(v4.is_repetition_active());
-        assert_eq!(v4.repetition_sep, b'*');
+        assert_eq!(v4.repetition_sep, Some(b'*'));
 
         let v3 = ServiceStringAdvice::from_bytes(b"UNB+UNOC:3+S+R+260101:0900+IC1'").unwrap();
-        assert!(!v3.is_repetition_active());
+        assert_eq!(v3.repetition_sep, None);
 
         // No UNB at all — a bare message — stays conservative.
         let fragment = ServiceStringAdvice::from_bytes(b"BGM+220'").unwrap();
-        assert!(!fragment.is_repetition_active());
+        assert_eq!(fragment.repetition_sep, None);
     }
 
     #[test]
@@ -925,7 +939,7 @@ mod tests {
         // interchange that declares the "not used" space really means it.
         let input = b"UNA:+.? 'UNB+UNOC:4+S+R+260101:0900+IC1'";
         let ssa = ServiceStringAdvice::from_bytes(input).unwrap();
-        assert!(!ssa.is_repetition_active());
+        assert_eq!(ssa.repetition_sep, None);
     }
 
     #[test]

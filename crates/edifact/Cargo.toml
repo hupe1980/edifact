@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "EDIFACT (ISO 9735) for Rust: zero-copy parser, envelope-computing writer, typed derive, layered validation, UNOA–UNOY character sets, DTM dates and CONTRL"
+description = "EDIFACT (ISO 9735) parser, writer and validator: zero-copy, typed derive, implementation guides, character sets, DTM dates and CONTRL acknowledgements"
 readme = "../../README.md"
 repository = "https://github.com/hupe1980/edifact"
 homepage = "https://hupe1980.github.io/edifact/"
@@ -33,7 +33,8 @@ thiserror = { workspace = true }
 miette    = { workspace = true, optional = true }
 serde     = { workspace = true, optional = true }
 time      = { workspace = true, optional = true }
-edifact-derive = { version = "0.24.0", path = "../edifact-derive", optional = true }
+# Exact: generated code calls a hidden module of this crate.
+edifact-derive = { version = "=0.25.0", path = "../edifact-derive", optional = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
@@ -100,7 +101,7 @@ name = "dtm_validator"
 required-features = ["dtm"]
 
 [[test]]
-name = "dtm_mako_parity"
+name = "dtm_conversions"
 required-features = ["dtm-time"]
 
 [[test]]

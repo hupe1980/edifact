@@ -1,7 +1,10 @@
 +++
 title = "Performance"
-description = "Allocation budget, memory bounds per entry point, the benchmark suite, and ReaderConfig tuning — each figure with the test that asserts it."
+description = "Allocation budget, memory bounds per entry point, benchmarks and limit tuning for edifact, each figure asserted by a test."
 weight = 120
+
+[extra]
+seo_title = "EDIFACT parser performance and memory bounds"
 +++
 
 ## Allocation per segment
@@ -32,8 +35,6 @@ non-empty component values:
 - `Element::repeats` stays unallocated unless the element actually repeats.
 - A value is `Cow::Owned` only when a release escape had to be resolved
   (`?+` → `+`); otherwise it is `Cow::Borrowed`.
-
----
 
 ## Memory by entry point
 
@@ -84,8 +85,6 @@ assert_eq!(out, b"BGM+220+PO-4711'");
 # Ok::<(), edifact::EdifactError>(())
 ```
 
----
-
 ## Where these numbers come from
 
 The 1 MB fixture is `one_mb()` in `benches/bench_data.rs` (964 250 B, 44 011
@@ -108,8 +107,6 @@ the measured value rises above the figure, or falls more than 20 % below it.
 
 `docs_claims` checks that the figures on this page match the committed
 constants in `allocation_budget`.
-
----
 
 ## Benchmarks
 
@@ -138,8 +135,6 @@ Criterion writes its reports to `target/criterion/report/index.html`.
 How CI runs and compares them is described in
 [`benches/README.md`](https://github.com/hupe1980/edifact/tree/main/crates/edifact/benches/README.md).
 
----
-
 ## Property and fuzz testing
 
 The [bolero](https://docs.rs/bolero) harness covers parse, write, validate,
@@ -150,8 +145,6 @@ mode; with `cargo-bolero` it runs under a coverage-guided engine:
 cargo bolero test -p edifact bolero_harness
 cargo +nightly bolero test -p edifact bolero_harness --engine libfuzzer
 ```
-
----
 
 ## Profiling
 
@@ -164,8 +157,6 @@ cargo flamegraph -p edifact --bench bench_criterion -- \
 cargo build --release -p edifact --example bench_large_message_memory
 heaptrack ./target/release/examples/bench_large_message_memory
 ```
-
----
 
 ## Tuning `ReaderConfig`
 
@@ -182,8 +173,6 @@ A `max_segment_bytes` below your partners' longest segment (a long `FTX`, say)
 raises `E020 SegmentTooLong`; the other budgets raise `E036 LimitExceeded`.
 `max_segments` and `max_messages` are unset by default; see
 [Parsing → DoS hardening](@/docs/parsing.md#dos-hardening-with-readerconfig).
-
----
 
 ## Next steps
 

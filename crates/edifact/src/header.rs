@@ -26,6 +26,7 @@
 //! ```
 
 use crate::{
+    ServiceStringAdvice,
     charset::Charset,
     error::EdifactError,
     model::{Element, OwnedSegment, Segment, Span},
@@ -654,18 +655,6 @@ impl InterchangeHeader {
         self
     }
 
-    /// Whether the test indicator (DE 0035) is set.
-    #[must_use]
-    pub fn is_test(&self) -> bool {
-        self.test_indicator
-    }
-
-    /// Whether an acknowledgement is requested (DE 0031).
-    #[must_use]
-    pub fn ack_requested(&self) -> bool {
-        self.acknowledgement_requested
-    }
-
     /// Parse a `UNB` segment.
     ///
     /// Every position is checked for presence, class and length under the
@@ -677,7 +666,7 @@ impl InterchangeHeader {
     ///
     /// - [`EdifactError::MissingSegment`] when `unb` is not a `UNB` (or the
     ///   refusal for an interactive or other `U` segment, e.g. `E055`).
-    /// - [`EdifactError::UnsupportedSyntaxVersion`] for DE 0002 other than `1`–`4`.
+    /// - [`EdifactError::UnsupportedSyntaxVersion`] for DE 0002 other than `1`–`4` and `X`.
     /// - `E008`/`E021` for a missing position, `E048`–`E050` for a value of the
     ///   wrong class or length, [`EdifactError::InvalidDateTime`] for S004.
     /// - [`EdifactError::UnrecognisedSyntaxIdentifier`] /
@@ -774,7 +763,7 @@ impl InterchangeHeader {
         let config = ReaderConfig::default();
         let bound = read_bound(&config);
         let view = &input[..input.len().min(bound)];
-        let end = locate(view, bound, view.len() == input.len())?
+        let end = locate(view, bound, view.len() == input.len(), &mut 0, None)?
             .expect("a complete input is always located");
         parse_head(&input[..end], config)
     }
@@ -814,6 +803,7 @@ impl InterchangeHeader {
     ) -> Result<(Self, Chain<Cursor<Vec<u8>>, R>), EdifactError> {
         let bound = read_bound(config);
         let mut buf = Vec::with_capacity(bound.min(CHUNK));
+        let mut scanned = 0;
         let end = loop {
             let start = buf.len();
             let want = (bound - start).min(CHUNK);
@@ -826,7 +816,13 @@ impl InterchangeHeader {
                 }
             };
             buf.truncate(start + read);
-            if let Some(end) = locate(&buf, bound, read == 0)? {
+            if let Some(end) = locate(
+                &buf,
+                bound,
+                read == 0,
+                &mut scanned,
+                config.service_string_advice,
+            )? {
                 break end;
             }
         };
@@ -893,6 +889,7 @@ pub(crate) fn check_flags(unb: &Segment<'_>, out: &mut Vec<EdifactError>) {
             Some(value) => out.push(EdifactError::InvalidCodeValue {
                 tag: "UNB".to_owned(),
                 element_index: element,
+                component_index: 0,
                 value: value.to_owned(),
                 code_list: code.to_owned(),
                 span: unb
@@ -932,7 +929,15 @@ fn read_bound(config: &ReaderConfig) -> usize {
 ///
 /// `Ok(None)`: more input is needed. `complete`: `buf` is all the input there
 /// is; its end is then the head's end, and the parse reports what is wrong.
-fn locate(buf: &[u8], bound: usize, complete: bool) -> Result<Option<usize>, EdifactError> {
+/// `scanned` carries the progress between calls over a growing `buf`; `chars`
+/// replace the service characters the head states.
+fn locate(
+    buf: &[u8],
+    bound: usize,
+    complete: bool,
+    scanned: &mut usize,
+    chars: Option<ServiceStringAdvice>,
+) -> Result<Option<usize>, EdifactError> {
     let exceeded = || EdifactError::LimitExceeded {
         limit: "header_read",
         max: bound as u64,
@@ -943,18 +948,16 @@ fn locate(buf: &[u8], bound: usize, complete: bool) -> Result<Option<usize>, Edi
         return Err(exceeded());
     }
     let (start, ssa) = match head {
-        crate::tokenizer::Head::Una(una) => (
-            prologue + 9,
-            crate::tokenizer::ServiceStringAdvice::from_una(una),
-        ),
+        crate::tokenizer::Head::Una(una) => (prologue + 9, ServiceStringAdvice::from_una(una)),
         crate::tokenizer::Head::TruncatedUna if !complete => return Ok(None),
-        _ => (prologue, crate::tokenizer::ServiceStringAdvice::default()),
+        _ => (prologue, ServiceStringAdvice::default()),
     };
-    let found = buf.get(start..).and_then(|rest| {
-        crate::parser::find_unescaped_term(rest, ssa.segment_term, ssa.release_char)
-    });
+    let ssa = chars.unwrap_or(ssa);
+    *scanned = start.max(*scanned);
+    let found =
+        crate::parser::resume_unescaped_term(buf, scanned, ssa.segment_term, ssa.release_char);
     match found {
-        Some(at) => Ok(Some(start + at + 1)),
+        Some(at) => Ok(Some(at + 1)),
         None if buf.len() >= bound => Err(exceeded()),
         None if complete => Ok(Some(buf.len())),
         None => Ok(None),
@@ -964,7 +967,7 @@ fn locate(buf: &[u8], bound: usize, complete: bool) -> Result<Option<usize>, Edi
 /// Parse the head segment of `head` (prologue, optional `UNA`, one segment)
 /// as the parse entry points do, and type it.
 fn parse_head(head: &[u8], config: ReaderConfig) -> Result<InterchangeHeader, EdifactError> {
-    let decoded = crate::charset::decode_for_parse(head)?;
+    let decoded = crate::charset::decode_for_parse(head, config.service_string_advice)?;
     match crate::from_bytes_with_config(&decoded, config).next() {
         Some(Ok(segment)) => InterchangeHeader::parse(&segment),
         Some(Err(error)) => Err(error),

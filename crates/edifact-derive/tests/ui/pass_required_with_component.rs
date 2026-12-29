@@ -2,21 +2,11 @@
 //! is accepted and generates code that emits `MissingRequiredComponent` (not
 //! `MissingRequiredElement`) when the component is absent.
 
-#[path = "support.rs"]
-mod support;
-
-pub use support::edifact::{
-    Element, EdifactDeserialize, EdifactError, EdifactEvent, EdifactSegmentTag,
-    EdifactSerialize, EventEmitter, Segment, SegmentSliceExt};
-
-extern crate self as edifact;
-pub use support::edifact::helpers;
-
-use edifact_derive::EdifactDeserialize as DeriveEdifactDeserialize;
+use edifact::EdifactDeserialize;
 
 /// Segment with a required component — the absence should surface as
 /// `EdifactError::MissingRequiredComponent`, not `MissingRequiredElement`.
-#[derive(DeriveEdifactDeserialize)]
+#[derive(EdifactDeserialize)]
 #[edifact(segment = "PIA")]
 struct PiaSegment {
     #[edifact(element = 0)]
@@ -24,7 +14,8 @@ struct PiaSegment {
     /// Component 0 of element 1 is required; emits `MissingRequiredComponent`
     /// instead of `MissingRequiredElement` when absent.
     #[edifact(element = 1, component = 0, required)]
-    item_identifier: Option<String>}
+    item_identifier: Option<String>,
+}
 
 fn main() {
     let _ = std::any::type_name::<PiaSegment>();

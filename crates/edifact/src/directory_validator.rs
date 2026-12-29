@@ -10,18 +10,116 @@ use crate::{
 };
 use std::sync::Arc;
 
-/// Mandatory/Conditional status of a data element within a segment.
+/// Status of a data element, segment or group: the two UN/EDIFACT directories
+/// use, and the five an implementation guide narrows `Conditional` to.
 ///
-/// Marked `#[non_exhaustive]` because UN/EDIFACT also defines Required, Advised,
-/// Dependent, and Not-used statuses; adding one must not break downstream `match`
-/// arms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// [`DirectoryValidator`] demands [`Mandatory`](Self::Mandatory) only; a
+/// [`Guide`](crate::guide::Guide) gives every status its meaning. The letters
+/// are those guides print, and the `serde` form.
+///
+/// ```
+/// use edifact::Status;
+///
+/// assert_eq!("R".parse::<Status>()?, Status::Required);
+/// assert_eq!(Status::NotUsed.letter(), 'N');
+/// # Ok::<(), edifact::ParseStatusError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Status {
-    /// Element must be present.
+    /// `M` — must be present (directory).
     Mandatory,
-    /// Element is optional unless additional rules require it.
+    /// `C` — may be present (directory).
     Conditional,
+    /// `R` — the guide requires it.
+    Required,
+    /// `A` — the guide advises it.
+    Advised,
+    /// `D` — required or not depending on a condition the guide states.
+    Dependent,
+    /// `O` — at the sender's choice.
+    Optional,
+    /// `N` — the guide does not use it.
+    NotUsed,
+}
+
+impl Status {
+    /// The letter guides and directories print.
+    #[must_use]
+    pub const fn letter(self) -> char {
+        match self {
+            Self::Mandatory => 'M',
+            Self::Conditional => 'C',
+            Self::Required => 'R',
+            Self::Advised => 'A',
+            Self::Dependent => 'D',
+            Self::Optional => 'O',
+            Self::NotUsed => 'N',
+        }
+    }
+}
+
+impl std::fmt::Display for Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.letter())
+    }
+}
+
+impl std::str::FromStr for Status {
+    type Err = ParseStatusError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Ok(match text {
+            "M" => Self::Mandatory,
+            "C" => Self::Conditional,
+            "R" => Self::Required,
+            "A" => Self::Advised,
+            "D" => Self::Dependent,
+            "O" => Self::Optional,
+            "N" => Self::NotUsed,
+            _ => return Err(ParseStatusError(text.to_owned())),
+        })
+    }
+}
+
+/// A status that is not one of `M`, `C`, `R`, `A`, `D`, `O`, `N`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseStatusError(String);
+
+impl std::fmt::Display for ParseStatusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "invalid status \"{}\": expected M, C, R, A, D, O or N",
+            crate::error::escape_control(&self.0)
+        )
+    }
+}
+
+impl std::error::Error for ParseStatusError {}
+
+/// `Status` and `Repr` as the strings a directory prints.
+#[cfg(feature = "serde")]
+mod serde_text {
+    use super::{Repr, Status};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+    macro_rules! as_text {
+        ($($type:ty),*) => {$(
+            impl Serialize for $type {
+                fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                    serializer.collect_str(self)
+                }
+            }
+
+            impl<'de> Deserialize<'de> for $type {
+                fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                    String::deserialize(deserializer)?.parse().map_err(D::Error::custom)
+                }
+            }
+        )*};
+    }
+    as_text!(Status, Repr);
 }
 
 /// The character class of a data element value — the `a` / `n` / `an` of a
@@ -193,6 +291,51 @@ impl Repr {
             ReprKind::Numeric => is_iso6093_numeric(value),
         }
     }
+
+    /// Check a value's characters, then its length.
+    ///
+    /// ```
+    /// use edifact::{Repr, ReprFault};
+    ///
+    /// assert_eq!(Repr::n_up_to(5).check("-123.45"), Ok(()));
+    /// assert_eq!(Repr::a(3).check("AB1"), Err(ReprFault::Characters));
+    /// assert_eq!(Repr::an_up_to(3).check("ABCD"), Err(ReprFault::TooLong { actual: 4 }));
+    /// assert_eq!(Repr::n(3).check("12"), Err(ReprFault::TooShort { actual: 2 }));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// The first [`ReprFault`]. An empty value is too short.
+    pub fn check(self, value: &str) -> Result<(), ReprFault> {
+        let actual = self.measure(value);
+        if !value.is_empty() && !self.permits_characters(value) {
+            Err(ReprFault::Characters)
+        } else if actual > usize::from(self.max_length()) {
+            Err(ReprFault::TooLong { actual })
+        } else if actual < usize::from(self.min_length()) {
+            Err(ReprFault::TooShort { actual })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// How a value breaks its [`Repr`]: see [`Repr::check`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReprFault {
+    /// A character outside the class, or a number not in the form of
+    /// ISO 9735-1 §10.
+    Characters,
+    /// More characters than the maximum.
+    TooLong {
+        /// Characters counted by [`Repr::measure`].
+        actual: usize,
+    },
+    /// Fewer characters than a fixed length.
+    TooShort {
+        /// Characters counted by [`Repr::measure`].
+        actual: usize,
+    },
 }
 
 impl std::fmt::Display for Repr {
@@ -271,7 +414,7 @@ impl std::error::Error for ParseReprError {}
 /// plus sign shall not be allowed", and "when a decimal mark is transferred,
 /// there shall be at least one digit after the decimal mark" — which is why
 /// `1.` and `.` are rejected while `.5` and `2.00` are not.
-fn is_iso6093_numeric(value: &str) -> bool {
+pub(crate) fn is_iso6093_numeric(value: &str) -> bool {
     let (mantissa, exponent) = match value.split_once(['E', 'e']) {
         Some((mantissa, exponent)) => (mantissa, Some(exponent)),
         None => (value, None),
@@ -2271,24 +2414,34 @@ impl SegmentDefRef<'_> {
         }
     }
 
-    fn declared_component_count(&self, index: usize) -> Option<u8> {
+    ///
+    /// One for a simple element (its identifier is a number); `None` for a
+    /// composite whose components the definition leaves out.
+    fn declared_component_count(&self, index: usize) -> Option<usize> {
         let position = u8::try_from(index.checked_add(1)?).ok()?;
-        let count: u32 = match self {
+        let (id, count): (&str, usize) = match self {
             Self::Static(d) => d
                 .elements
                 .iter()
                 .find(|e| e.position == position)
-                .map(|e| e.components.iter().map(|c| u32::from(c.repeat_count)).sum())?,
+                .map(|e| {
+                    let slots = e.components.iter().map(|c| usize::from(c.repeat_count));
+                    (e.data_element, slots.sum())
+                })?,
             Self::Owned(d) => d
                 .elements
                 .iter()
                 .find(|e| e.position == position)
-                .map(|e| e.components.iter().map(|c| u32::from(c.repeat_count)).sum())?,
+                .map(|e| {
+                    let slots = e.components.iter().map(|c| usize::from(c.repeat_count));
+                    (e.data_element.as_str(), slots.sum())
+                })?,
         };
-        if count == 0 {
-            return None;
+        match count {
+            0 if id.starts_with(|c: char| c.is_ascii_digit()) => Some(1),
+            0 => None,
+            count => Some(count),
         }
-        u8::try_from(count).ok()
     }
 }
 
@@ -2359,8 +2512,7 @@ fn collect_service_structure_issues(
             continue; // a gap in the definition: nothing to bound
         };
         let declared = def.declared_component_count(index).unwrap_or(1);
-        let actual = DirectoryValidator::effective_component_count(seg, index).unwrap_or(u8::MAX);
-        if actual > declared {
+        if let Some(actual) = component_counts(element).find(|&actual| actual > declared) {
             out.push(EdifactError::InvalidComponentCount {
                 tag: seg.tag().to_owned(),
                 element_index: index,
@@ -2374,7 +2526,7 @@ fn collect_service_structure_issues(
             out.push(EdifactError::TooManyRepetitions {
                 tag: seg.tag().to_owned(),
                 element_index: index,
-                max: max_repeat,
+                max: u32::from(max_repeat),
                 actual: repeats,
                 span: element.span,
             });
@@ -2382,8 +2534,19 @@ fn collect_service_structure_issues(
     }
 }
 
+/// The component count of every occurrence of `element`, trailing empty
+/// components not counted: ISO 9735-1 §8.7.2 lets a sender omit them.
+fn component_counts(element: &crate::Element<'_>) -> impl Iterator<Item = usize> {
+    element.repetitions().map(|components| {
+        components
+            .iter()
+            .rposition(|(value, _)| !value.is_empty())
+            .map_or(0, |last| last + 1)
+    })
+}
+
 /// `E008` for every absent mandatory element, `E021` for every absent
-/// mandatory component of a present one.
+/// mandatory component of a present occurrence.
 fn collect_presence_issues(
     seg: &Segment<'_>,
     def: &SegmentDefRef<'_>,
@@ -2393,7 +2556,7 @@ fn collect_presence_issues(
         let is_present = seg
             .elements
             .get(idx)
-            .is_some_and(|elem| elem.components.iter().any(|(c, _)| !c.as_ref().is_empty()));
+            .is_some_and(|elem| component_counts(elem).any(|count| count > 0));
         if !is_present {
             out.push(EdifactError::MissingRequiredElement {
                 tag: seg.tag().to_owned(),
@@ -2410,13 +2573,11 @@ fn collect_presence_issues(
         let Some(elem) = seg.elements.get(elem_idx) else {
             return Ok(());
         };
-        if !elem.components.iter().any(|(c, _)| !c.as_ref().is_empty()) {
-            return Ok(());
-        }
-        let present = elem
-            .get_component(comp_idx)
-            .is_some_and(|value| !value.is_empty());
-        if !present {
+        let has_value = |(value, _): &(std::borrow::Cow<'_, str>, crate::Span)| !value.is_empty();
+        let lacks_it = elem.repetitions().any(|components| {
+            components.iter().any(has_value) && !components.get(comp_idx).is_some_and(has_value)
+        });
+        if lacks_it {
             out.push(EdifactError::MissingRequiredComponent {
                 tag: seg.tag().to_owned(),
                 element_index: elem_idx,
@@ -2702,11 +2863,16 @@ impl DirectoryValidator {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
-    /// static MY_SEGMENTS: &[SegmentDefinition] = &[ /* … */ ];
+    /// ```
+    /// use edifact::{DirectoryValidator, ElementRef, SegmentDefinition, Status};
     ///
-    /// let validator = DirectoryValidator::from_definitions(MY_SEGMENTS)
-    ///     .with_code_list_rules(my_code_list_rules);
+    /// static SEGMENTS: &[SegmentDefinition] = &[SegmentDefinition::new(
+    ///     "BGM",
+    ///     "Beginning of message",
+    ///     &[ElementRef::new(1, "C002", Status::Mandatory, 1)],
+    /// )];
+    /// let validator = DirectoryValidator::from_definitions(SEGMENTS);
+    /// # let _ = validator;
     /// ```
     pub fn from_definitions(definitions: &'static [SegmentDefinition]) -> Self {
         let lookup_map: std::collections::HashMap<&'static str, &'static SegmentDefinition> =
@@ -2742,16 +2908,16 @@ impl DirectoryValidator {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
-    /// let defs = vec![
-    ///     OwnedSegmentDef::new_unchecked(
-    ///         "BGM".to_owned(),
-    ///         "Beginning of message".to_owned(),
-    ///         vec![OwnedElementRef::new_unchecked(1, "C002".to_owned(), Status::Mandatory, 1)],
-    ///     ),
-    /// ];
-    /// let validator = DirectoryValidator::from_owned_definitions(defs)
-    ///     .with_directory_id("runtime-profile");
+    /// ```
+    /// use edifact::{DirectoryValidator, OwnedElementRef, OwnedSegmentDef, Status};
+    ///
+    /// let defs = vec![OwnedSegmentDef::new_unchecked(
+    ///     "BGM".to_owned(),
+    ///     "Beginning of message".to_owned(),
+    ///     vec![OwnedElementRef::new_unchecked(1, "C002".to_owned(), Status::Mandatory, 1)],
+    /// )];
+    /// let validator = DirectoryValidator::from_owned_definitions(defs).with_directory_id("runtime-profile");
+    /// # let _ = validator;
     /// ```
     pub fn from_owned_definitions(definitions: Vec<OwnedSegmentDef>) -> Self {
         Self {
@@ -2831,17 +2997,18 @@ impl DirectoryValidator {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
-    /// fn my_required_segments(msg_type: &str) -> &'static [&'static str] {
-    ///     match msg_type {
+    /// ```
+    /// use edifact::DirectoryValidator;
+    ///
+    /// fn required(message_type: &str) -> &'static [&'static str] {
+    ///     match message_type {
     ///         "DESADV" => &["UNH", "BGM", "SHP", "UNT"],
     ///         "INVOIC" => &["UNH", "BGM", "MOA", "UNT"],
     ///         _ => &["UNH", "UNT"],
     ///     }
     /// }
-    ///
-    /// let validator = DirectoryValidator::from_definitions(DEFS)
-    ///     .with_required_segments(my_required_segments);
+    /// let validator = DirectoryValidator::from_definitions(&[]).with_required_segments(required);
+    /// # let _ = validator;
     /// ```
     pub fn with_required_segments(
         mut self,
@@ -2864,59 +3031,29 @@ impl DirectoryValidator {
             .map(str::to_owned)
     }
 
-    /// Count the non-trailing-empty components in element `element_idx` of `seg`.
-    ///
-    /// Per ISO 9735-1 §8.7.2 ("Trailing empty component data elements may be omitted"),
-    /// a sender is not required to transmit trailing empty components; this function
-    /// therefore strips them before checking against the expected count so that
-    /// conformant messages with omitted trailing components are still accepted.
-    ///
-    /// # Examples
-    ///
-    /// - `DTM+137:20200101:` has three declared components but only 2 non-empty → effective=2
-    /// - `NAD+MS++::293` has a composite with 3 components, last two empty → effective=1
-    fn effective_component_count(seg: &Segment<'_>, element_idx: usize) -> Option<u8> {
-        let elem = seg.elements.get(element_idx)?;
-        let mut count = elem.components.len();
-        while count > 0 && elem.components[count - 1].0.as_ref().is_empty() {
-            count -= 1;
-        }
-        u8::try_from(count).ok()
-    }
-
     fn collect_component_count_issues(
         &self,
         seg: &Segment<'_>,
         def: &SegmentDefRef<'_>,
         out: &mut Vec<EdifactError>,
     ) {
-        for idx in 0..seg.elements.len() {
-            let actual = Self::effective_component_count(seg, idx).unwrap_or(0);
-            // The `expected_components` hook is an exact count and wins when set.
-            if let Some(expected) = (self.expected_components)(seg.tag(), idx) {
-                if actual != expected {
-                    out.push(EdifactError::InvalidComponentCount {
-                        tag: seg.tag().to_owned(),
-                        element_index: idx,
-                        expected,
-                        actual,
-                        span: seg.element_span(idx).unwrap_or(seg.span),
-                    });
-                }
+        for (idx, element) in seg.elements.iter().enumerate() {
+            // The `expected_components` hook is an exact count and wins when
+            // set. Otherwise the definition caps the count: fewer components
+            // are normal, because conditional ones may be omitted.
+            let exact = (self.expected_components)(seg.tag(), idx).map(usize::from);
+            let Some(expected) = exact.or_else(|| def.declared_component_count(idx)) else {
                 continue;
-            }
-            // Otherwise a composite that declares its components caps them:
-            // more components than the directory defines is a structural error,
-            // while fewer is normal (conditional components may be omitted).
-            if let Some(declared) = def.declared_component_count(idx)
-                && actual > declared
-            {
+            };
+            let wrong =
+                |&actual: &usize| actual > expected || (exact.is_some() && actual != expected);
+            if let Some(actual) = component_counts(element).find(wrong) {
                 out.push(EdifactError::InvalidComponentCount {
                     tag: seg.tag().to_owned(),
                     element_index: idx,
-                    expected: declared,
+                    expected,
                     actual,
-                    span: seg.element_span(idx).unwrap_or(seg.span),
+                    span: element.span,
                 });
             }
         }
@@ -2944,7 +3081,7 @@ impl DirectoryValidator {
                 out.push(EdifactError::TooManyRepetitions {
                     tag: seg.tag().to_owned(),
                     element_index: index,
-                    max,
+                    max: u32::from(max),
                     actual,
                     span: element.span,
                 });
@@ -2958,26 +3095,23 @@ impl DirectoryValidator {
             return;
         }
         for (elem_idx, comp_idx, de) in (self.code_list_rules)(seg.tag()) {
-            let value = seg
-                .get_element(*elem_idx)
-                .and_then(|e| e.get_component(*comp_idx))
-                .unwrap_or("");
-            if !value.is_empty() && !(self.is_code_valid)(de, value) {
-                let suggestion = (self.suggest_code)(de, value);
-                // Point at the offending *value*, not the whole segment, so
-                // rendered diagnostics underline the code that failed.
-                let span = seg
-                    .get_element(*elem_idx)
-                    .and_then(|e| e.component_span(*comp_idx))
-                    .unwrap_or(seg.span);
-                out.push(EdifactError::InvalidCodeValue {
-                    tag: seg.tag().to_owned(),
-                    element_index: *elem_idx,
-                    value: value.to_owned(),
-                    code_list: (*de).to_owned(),
-                    span,
-                    suggestion,
-                });
+            let occurrences = seg.get_element(*elem_idx).into_iter();
+            for occurrence in occurrences.flat_map(crate::Element::repetitions) {
+                let Some((value, span)) = occurrence.get(*comp_idx) else {
+                    continue;
+                };
+                if !value.is_empty() && !(self.is_code_valid)(de, value) {
+                    out.push(EdifactError::InvalidCodeValue {
+                        tag: seg.tag().to_owned(),
+                        element_index: *elem_idx,
+                        component_index: *comp_idx,
+                        value: value.to_string(),
+                        code_list: (*de).to_owned(),
+                        // The offending value, so diagnostics underline it.
+                        span: *span,
+                        suggestion: (self.suggest_code)(de, value),
+                    });
+                }
             }
         }
     }
@@ -3087,73 +3221,69 @@ impl Validator for DirectoryValidator {
                 } else {
                     ValidationLayer::Structure
                 };
-                report_error_at(report, err, layer, position);
+                report_error_at(report, err, layer, position, seg.span);
             }
         }
 
-        if self.structure_checks
-            && let Some(message_type) = self.detect_message_type(segments)
-        {
-            // One pass recording each tag's first index answers both the
-            // presence and the ordering question.  The previous shape ran two
-            // full scans *per required tag* and invoked `required_segments`
-            // twice, which is O(|required| x n) on every batch.
-            let mut first_index: std::collections::HashMap<&str, usize> =
-                std::collections::HashMap::with_capacity(segments.len());
-            for (i, seg) in segments.iter().enumerate() {
-                first_index.entry(seg.tag()).or_insert(i);
+        if self.structure_checks {
+            for message in positions.windows(segments) {
+                self.check_required_segments(message, report);
             }
+        }
+    }
+}
 
-            let required = (self.required_segments)(&message_type);
-            for required_tag in required {
-                if !first_index.contains_key(*required_tag) {
-                    report.add_error(
-                        ValidationIssue::new(
-                            ValidationSeverity::Error,
-                            format!(
-                                "required segment {} missing for message type {}",
-                                required_tag, message_type
-                            ),
-                        )
-                        .with_segment(*required_tag)
-                        .with_layer(ValidationLayer::Structure)
-                        // Kind only: an error code here would change the
-                        // DE 0085 a CONTRL reports for it.
-                        .with_kind(FindingKind::Missing)
-                        .with_suggestion("Add the mandatory segment at the correct position"),
-                    );
+impl DirectoryValidator {
+    /// Presence and order of the segments the message type requires, in one
+    /// message (or a slice without `UNH`).
+    fn check_required_segments(&self, message: &[Segment<'_>], report: &mut ValidationReport) {
+        let Some(message_type) = self.detect_message_type(message) else {
+            return;
+        };
+        // One pass recording each tag's first index answers both questions.
+        let mut first_index: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
+        for (i, seg) in message.iter().enumerate() {
+            first_index.entry(seg.tag()).or_insert(i);
+        }
+        let mut last_idx = None;
+        for tag in (self.required_segments)(&message_type) {
+            let Some(&idx) = first_index.get(*tag) else {
+                let mut issue = ValidationIssue::new(
+                    ValidationSeverity::Error,
+                    format!("required segment {tag} missing for message type {message_type}"),
+                )
+                .with_segment(*tag)
+                .with_layer(ValidationLayer::Structure)
+                // Kind only: an error code here would change the DE 0085 a
+                // CONTRL reports for it.
+                .with_kind(FindingKind::Missing)
+                .with_suggestion("Add the mandatory segment at the correct position");
+                if let Some(first) = message.first() {
+                    issue = issue.with_span(first.span);
                 }
-            }
-
-            let positions = MessagePositions::new(segments);
-            let mut last_idx = None;
-            for tag in required {
-                if let Some(&idx) = first_index.get(*tag) {
-                    if let Some(prev) = last_idx
-                        && idx < prev
-                    {
-                        let mut issue = ValidationIssue::new(
-                                    ValidationSeverity::Error,
-                                    format!(
-                                        "segment sequence violation for message type {}: '{}' appears out of order",
-                                        message_type, tag
-                                    ),
-                                )
-                                .with_segment(*tag)
-                                .with_layer(ValidationLayer::Structure)
-                                .with_kind(FindingKind::Placement)
-                                .with_suggestion(
-                                    "Ensure required segments follow UN/EDIFACT canonical order",
-                                );
-                        // The first occurrence is the one out of order.
-                        if let Some(position) = positions.position(idx) {
-                            issue = issue.with_segment_position(position);
-                        }
-                        report.add_error(issue);
-                    }
-                    last_idx = Some(idx);
+                report.add_error(issue);
+                continue;
+            };
+            if last_idx.is_some_and(|prev| idx < prev) {
+                let mut issue = ValidationIssue::new(
+                    ValidationSeverity::Error,
+                    format!(
+                        "segment sequence violation for message type {message_type}: '{tag}' appears out of order"
+                    ),
+                )
+                .with_segment(*tag)
+                .with_layer(ValidationLayer::Structure)
+                .with_kind(FindingKind::Placement)
+                .with_span(message[idx].span)
+                .with_suggestion("Ensure required segments follow UN/EDIFACT canonical order");
+                // The first occurrence is the one out of order.
+                if message[0].tag == "UNH" {
+                    issue = issue.with_segment_position(idx + 1);
                 }
+                report.add_error(issue);
             }
+            last_idx = Some(idx);
         }
     }
 }
@@ -3168,16 +3298,17 @@ impl Validator for DirectoryValidator {
 ///
 /// # Example
 ///
-/// ```rust,ignore
+/// ```
+/// use edifact::{DirectoryValidatorBuilder, OwnedElementRef, OwnedSegmentDef, Status};
+///
 /// let validator = DirectoryValidatorBuilder::new("my-profile")
-///     .add_segment(
-///         OwnedSegmentDef::new_unchecked(
-///             "BGM".to_owned(),
-///             "Beginning of message".to_owned(),
-///             vec![OwnedElementRef::new_unchecked(1, "C002".to_owned(), Status::Mandatory, 1)],
-///         ),
-///     )
+///     .add_segment(OwnedSegmentDef::new_unchecked(
+///         "BGM".to_owned(),
+///         "Beginning of message".to_owned(),
+///         vec![OwnedElementRef::new_unchecked(1, "C002".to_owned(), Status::Mandatory, 1)],
+///     ))
 ///     .build();
+/// # let _ = validator;
 /// ```
 #[derive(Debug, Default)]
 pub struct DirectoryValidatorBuilder {
@@ -3216,6 +3347,7 @@ impl DataCodeLists {
                     out.push(EdifactError::InvalidCodeValue {
                         tag: seg.tag().to_owned(),
                         element_index: *element,
+                        component_index: *component,
                         value: value.to_string(),
                         code_list: data_element.clone(),
                         span: *span,
@@ -3390,56 +3522,27 @@ mod tests {
         assert!(!report.has_errors());
     }
 
-    // ── effective_component_count (ISO 9735-1 §8.7.2 trailing-empty-component trim) ──
-
     fn parse_single(input: &[u8]) -> crate::OwnedSegment {
         crate::from_reader(std::io::Cursor::new(input))
-            .collect::<Result<Vec<_>, _>>()
-            .expect("parse should succeed")
-            .into_iter()
             .next()
             .expect("at least one segment")
+            .expect("parses")
     }
 
+    /// Trailing empty components are not counted (ISO 9735-1 §8.7.2), in every
+    /// repetition.
     #[test]
-    fn trailing_empty_component_stripped_from_dtm() {
-        // DTM+137:20200101: has three components in element 0; the third is empty.
-        // ISO 9735-1 §8.7.2 says trailing empty components may be omitted,
-        // so effective count should be 2.
-        let owned = parse_single(b"DTM+137:20200101:'");
-        let seg = &owned;
-        let count = DirectoryValidator::effective_component_count(seg, 0);
-        assert_eq!(
-            count,
-            Some(2),
-            "trailing empty component should be stripped"
-        );
-    }
-
-    #[test]
-    fn all_empty_components_result_in_zero() {
-        // NAD+MS++: → element 2 is ":" with two empty components → effective=0
-        let owned = parse_single(b"NAD+MS++:'");
-        let seg = &owned;
-        let count = DirectoryValidator::effective_component_count(seg, 2);
-        assert_eq!(
-            count,
-            Some(0),
-            "all-empty composite should have effective count 0"
-        );
-    }
-
-    #[test]
-    fn non_empty_component_not_stripped() {
-        // DTM+137:20200101:102 — all three components are non-empty
-        let owned = parse_single(b"DTM+137:20200101:102'");
-        let seg = &owned;
-        let count = DirectoryValidator::effective_component_count(seg, 0);
-        assert_eq!(
-            count,
-            Some(3),
-            "no components should be stripped when all non-empty"
-        );
+    fn component_counts_ignore_trailing_empties() {
+        let counts = |input: &[u8], element: usize| {
+            let segments = crate::from_bytes(input)
+                .collect::<Result<Vec<_>, _>>()
+                .expect("parses");
+            component_counts(&segments[0].elements[element]).collect::<Vec<_>>()
+        };
+        assert_eq!(counts(b"DTM+137:20200101:'", 0), [2]);
+        assert_eq!(counts(b"NAD+MS+++1'", 1), [0]);
+        assert_eq!(counts(b"DTM+137:20200101:102'", 0), [3]);
+        assert_eq!(counts(b"UNA:+.?*'RFF+ON:1:*AB*:'", 0), [2, 1, 0]);
     }
 
     #[test]
@@ -3483,6 +3586,49 @@ mod tests {
             report.has_warnings(),
             "INVALID is not in the custom code list so validation must warn"
         );
+    }
+
+    #[test]
+    fn every_repetition_is_checked() {
+        static TST: SegmentDefinition = SegmentDefinition::new(
+            "TST",
+            "Test",
+            &[ElementRef::new(1, "9999", Status::Mandatory, 9).with_repr(Repr::n_up_to(2))],
+        );
+        fn rules(_tag: &str) -> &'static [(usize, usize, &'static str)] {
+            &[(0, 0, "9999")]
+        }
+        let segment = parse_single(b"UNA:+.?*'TST+1*22*333*4'");
+        let validator = DirectoryValidator::new(
+            "TEST",
+            |tag| (tag == "TST").then_some(&TST),
+            |_, code| code != "4",
+            suggest_code,
+            expected_components,
+            None,
+        )
+        .with_code_list_rules(rules);
+        let mut report = ValidationReport::default();
+        validator.validate_batch(
+            std::slice::from_ref(&segment),
+            &mut report,
+            &crate::validator::ValidationRuleContext::empty(),
+        );
+        let found: Vec<_> = report
+            .errors()
+            .iter()
+            .chain(report.warnings())
+            .map(|i| (i.error_code().unwrap_or_default(), i.span()))
+            .collect();
+        let at = |value: &str| {
+            let element = segment.get_element(0).unwrap();
+            let hit = element.repetitions().find_map(|r| {
+                let (text, span) = r.first()?;
+                (text == value).then_some(*span)
+            });
+            Some(hit.unwrap())
+        };
+        assert_eq!(found, [("E049", at("333")), ("E014", at("4"))]);
     }
 
     #[test]

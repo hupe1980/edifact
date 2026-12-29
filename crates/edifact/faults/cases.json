@@ -146,7 +146,7 @@
     {
       "check": "envelope",
       "code": "E014",
-      "contrl": "UNB+UNOC:3+RECEIVER+SENDER+260101:0000+ACK'UNH+IC1+CONTRL:D:3:UN'UCI+IC1+SENDER+RECEIVER+4+12+UNB+12'UNT+3+IC1'UNZ+1+ACK'",
+      "contrl": "UNB+UNOC:3+RECEIVER+SENDER+260101:0000+ACK'UNH+IC1+CONTRL:D:3:UN'UCI+IC1+SENDER+RECEIVER+4+12+UNB+12:1'UNT+3+IC1'UNZ+1+ACK'",
       "contrl_error": null,
       "description": "UNB test indicator (DE 0035) 7; only 1 is defined.",
       "file": "E014.edi",

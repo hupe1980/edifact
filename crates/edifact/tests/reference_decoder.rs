@@ -40,6 +40,8 @@ fn exhaustive_after_a_tag() {
             b"UNA:+.? 'BGM",
             b"UNA:+.?*'BGM",
             b"UNA;|,!^~BGM",
+            b"UNA:+.  'BGM",
+            b"UNA\x1F\x1D.  \x1CBGM",
             b"UNB+UNOC:4+S+R+20260101:0900+1'BGM",
             b"UNB+UNOC:3+S+R+260101:0900+1'BGM",
         ],

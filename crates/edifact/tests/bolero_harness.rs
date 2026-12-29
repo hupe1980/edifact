@@ -282,15 +282,9 @@ fn fuzz_valid_service_characters_are_writable() {
             }
             // Valid means the active service characters are pairwise distinct,
             // which is what makes a written interchange re-readable.
-            let mut active = vec![
-                ssa.component_sep,
-                ssa.element_sep,
-                ssa.release_char,
-                ssa.segment_term,
-            ];
-            if ssa.is_repetition_active() {
-                active.push(ssa.repetition_sep);
-            }
+            let mut active = vec![ssa.component_sep, ssa.element_sep, ssa.segment_term];
+            active.extend(ssa.release_char);
+            active.extend(ssa.repetition_sep);
             let mut sorted = active.clone();
             sorted.sort_unstable();
             sorted.dedup();
@@ -316,12 +310,7 @@ fn fuzz_service_string_advice_valid_una_prefix() {
             let ssa = ServiceStringAdvice::from_bytes_unchecked(&bytes);
 
             // The six service characters must round-trip verbatim out of the UNA.
-            assert_eq!(ssa.component_sep, suffix[0]);
-            assert_eq!(ssa.element_sep, suffix[1]);
-            assert_eq!(ssa.decimal_mark, suffix[2]);
-            assert_eq!(ssa.release_char, suffix[3]);
-            assert_eq!(ssa.repetition_sep, suffix[4]);
-            assert_eq!(ssa.segment_term, suffix[5]);
+            assert_eq!(ssa.to_bytes(), suffix);
 
             // `is_valid` must agree with the checked constructor, and must imply
             // that every active delimiter is distinct printable ASCII — the
@@ -334,30 +323,22 @@ fn fuzz_service_string_advice_valid_una_prefix() {
             );
             if ssa.is_valid() {
                 // The *active* service characters are the ones the tokenizer
-                // splits on.  The decimal mark is not among them: ISO 9735-1
-                // Annex B says the recipient ignores it, and it is the one
-                // position where the standard permits a space.
-                let mut active = vec![
-                    ssa.component_sep,
-                    ssa.element_sep,
-                    ssa.release_char,
-                    ssa.segment_term,
-                ];
-                if ssa.is_repetition_active() {
-                    active.push(ssa.repetition_sep);
-                }
+                // splits on; the decimal mark is not among them.
+                let mut active = vec![ssa.component_sep, ssa.element_sep, ssa.segment_term];
+                active.extend(ssa.release_char);
+                active.extend(ssa.repetition_sep);
                 for (i, a) in active.iter().enumerate() {
                     assert!(
-                        (0x21..=0x7E).contains(a) && !a.is_ascii_alphanumeric(),
-                        "delimiter {a:#04X} is not printable non-alphanumeric ASCII"
+                        matches!(a, 0x1C | 0x1D | 0x1F | 0x21..=0x7E) && !a.is_ascii_alphanumeric(),
+                        "delimiter {a:#04X} cannot be a service character"
                     );
                     for b in &active[i + 1..] {
                         assert_ne!(a, b, "duplicate delimiter {a:#04X}");
                     }
                 }
                 assert!(
-                    (0x20..=0x7E).contains(&ssa.decimal_mark),
-                    "decimal mark {:#04X} is not a graphic ASCII byte",
+                    ssa.decimal_mark.is_ascii(),
+                    "decimal mark {:#04X} is not ASCII",
                     ssa.decimal_mark
                 );
             }
@@ -492,7 +473,15 @@ fn fuzz_custom_una_round_trip_is_stable() {
             {
                 let mut w = Writer::with_una(&mut buf, ssa).expect("valid ssa");
                 for seg in &source {
-                    w.write_segment(seg).expect("write must succeed");
+                    match w.write_segment(seg) {
+                        Ok(()) => {}
+                        // Refused, not written so that it reads back otherwise.
+                        Err(edifact::EdifactError::ReleaseCharacterNotDeclared { .. }) => {
+                            assert_eq!(ssa.release_char, None);
+                            return;
+                        }
+                        Err(e) => panic!("write must succeed: {e}"),
+                    }
                 }
                 w.finish().expect("flush must succeed");
             }
@@ -1256,103 +1245,41 @@ fn fuzz_serialization_no_panic() {
         });
 }
 
-/// Checks that `Writer::escape_value` never leaves unescaped structural delimiter
-/// bytes (element separator, component separator, segment terminator) in its output,
-/// and that the escaped value can be round-tripped back through the parser to recover
-/// the original string.
-///
-/// The release character itself is intentionally **not** forbidden from appearing in
-/// the output; it is a legitimate payload byte and is only required to be present
-/// *before* each structural delimiter that was escaped.
-///
-/// We construct a `ServiceStringAdvice` with printable-ASCII delimiters and
-/// a valid release character, then run arbitrary UTF-8 values through the
-/// escape path and verify the invariant.
+/// Any value written under any valid service characters reads back unchanged, or
+/// is refused because no release character is declared.
 #[test]
-fn fuzz_escape_value_no_unescaped_delimiters() {
-    use edifact::{Parser, ServiceStringAdvice, Tokenizer, Writer};
+fn fuzz_a_written_value_reads_back_under_any_service_characters() {
+    use edifact::{ServiceStringAdvice, Writer};
 
-    check!()
-        .with_type::<(Vec<u8>, u8, u8, u8, u8)>()
-        .cloned()
-        .for_each(|(value_bytes, elem_raw, comp_raw, release_raw, term_raw): (Vec<u8>, u8, u8, u8, u8)| {
-            // Map raw bytes into the printable-ASCII 0x21–0x7E range.
-            const PRINTABLE_LEN: u8 = 0x7E - 0x21 + 1; // 94 printable ASCII chars
-            let elem_sep  = 0x21u8 + (elem_raw    % PRINTABLE_LEN);
-            let comp_sep  = 0x21u8 + (comp_raw    % PRINTABLE_LEN);
-            let release   = 0x21u8 + (release_raw % PRINTABLE_LEN);
-            let term      = 0x21u8 + (term_raw    % PRINTABLE_LEN);
-
-            // Delimiters must all be distinct — skip if any collide.
-            let delimiters = [elem_sep, comp_sep, release, term];
-            if delimiters.iter().collect::<std::collections::HashSet<_>>().len() < 4 {
-                return;
-            }
-
-            // The value must be valid UTF-8; skip invalid byte sequences.
-            let Ok(value) = std::str::from_utf8(&value_bytes) else {
+    check!().with_type::<(String, [u8; 6])>().cloned().for_each(
+        |(value, chars): (String, [u8; 6])| {
+            // Graphic ASCII and space, so that most draws are valid.
+            let chars = chars.map(|b| b' ' + b % 95);
+            let mut una = *b"UNA      ";
+            una[3..].copy_from_slice(&chars);
+            let Ok(ssa) = ServiceStringAdvice::from_bytes(&una) else {
                 return;
             };
-
-            // Build a UNA string: UNA<comp><elem>. <release><term>
-            // (decimal point placeholder is always `.`; not used as a delimiter here)
-            let una = format!(
-                "UNA{}{}.{} {}",
-                comp_sep as char,
-                elem_sep as char,
-                release as char,
-                term as char,
-            );
-            let ssa = ServiceStringAdvice::from_bytes(una.as_bytes());
-            let Ok(ssa) = ssa else {
-                return; // Invalid SSA combination — skip.
-            };
-
-            // Build a Writer backed by a Vec<u8>.
-            let mut buf = Vec::new();
-            let Ok(writer) = Writer::with_una(&mut buf, ssa) else {
-                return;
-            };
-
-            // Escape the value — must not panic.
-            let escaped = writer.escape_value(value);
-
-            // Property: structural delimiters (element/component separator, segment terminator)
-            // must each be preceded by the release character when they appear in the output.
-            // The release character itself may appear freely as a payload byte.
-            let elem_ch    = elem_sep as char;
-            let comp_ch    = comp_sep as char;
-            let release_ch = release  as char;
-            let term_ch    = term     as char;
-
-            let chars: Vec<char> = escaped.chars().collect();
-            for (idx, &ch) in chars.iter().enumerate() {
-                if ch == elem_ch || ch == comp_ch || ch == term_ch {
-                    let preceded_by_release = idx > 0 && chars[idx - 1] == release_ch;
-                    assert!(
-                        preceded_by_release,
-                        "unescaped delimiter {ch:?} at position {idx} in escaped value {escaped:?} \
-                         (original: {value:?}, elem={elem_ch:?} comp={comp_ch:?} \
-                         release={release_ch:?} term={term_ch:?})"
-                    );
+            assert_eq!(ssa.to_bytes(), chars);
+            let mut writer = Writer::with_una(Vec::new(), ssa).expect("valid");
+            // A trailing empty value is omitted, so another one follows.
+            match writer.write_simple("FTX", &[value.as_str(), "Z"]) {
+                Ok(()) => {
+                    let written = writer.finish().expect("a Vec sink");
+                    let segments: Vec<_> = from_bytes(&written)
+                        .collect::<Result<_, _>>()
+                        .unwrap_or_else(|e| panic!("{e}: {written:?}"));
+                    assert_eq!(segments.len(), 1);
+                    assert_eq!(segments[0].element_str(0).unwrap_or(""), value);
                 }
+                Err(edifact::EdifactError::ReleaseCharacterNotDeclared { .. }) => {
+                    assert_eq!(ssa.release_char, None);
+                }
+                Err(e) if chars.iter().any(|c| b"Z".contains(c)) => drop(e),
+                Err(e) => panic!("{e}"),
             }
-
-            // Round-trip property: build a minimal segment and parse it back.
-            // Use Tokenizer::with_limit so the SSA delimiters are honoured.
-            if !value.contains('\n') && !value.contains('\r') {
-                let message = format!("BGM+{}{}", escaped, term as char);
-                let t = Tokenizer::with_limit(message.as_bytes(), ssa, 65_536);
-                let mut p = Parser::new(t);
-                if let Some(Ok(seg)) = p.next()
-                    && let Some(v) = seg.element_str(0) {
-                        assert_eq!(
-                            v, value,
-                            "round-trip mismatch: escaped={escaped:?} value={value:?}"
-                        );
-                    }
-            }
-        });
+        },
+    );
 }
 
 #[test]
@@ -1570,7 +1497,7 @@ fn ordered_entries(
     for _ in 0..count {
         let kind = seed.next().unwrap_or(0);
         if kind.is_multiple_of(3) && depth < 3 {
-            let trigger = fuzz_place(seed);
+            let trigger = fuzz_matcher(seed);
             let mut builder = GroupDef::builder(format!("G{}", kind % 4), trigger);
             for entry in ordered_entries(seed, depth + 1) {
                 builder = match entry {
@@ -1603,11 +1530,20 @@ fn fuzz_max(seed: &mut impl Iterator<Item = u8>) -> Option<u32> {
 }
 
 fn fuzz_place(seed: &mut impl Iterator<Item = u8>) -> edifact::SegmentPlace {
+    let place = fuzz_matcher(seed);
+    match fuzz_max(seed) {
+        Some(max) => place.with_max(max),
+        None => place,
+    }
+}
+
+/// A place without bounds, as a trigger is.
+fn fuzz_matcher(seed: &mut impl Iterator<Item = u8>) -> edifact::SegmentPlace {
     use edifact::group::{Discriminator, SegmentPlace};
     let byte = seed.next().unwrap_or(0);
-    let mut place = SegmentPlace::new(GROUP_TAGS[usize::from(byte % 5)]);
+    let place = SegmentPlace::new(GROUP_TAGS[usize::from(byte % 5)]);
     let code = ["A", "B", "C"][usize::from(byte / 5 % 3)];
-    place = match byte / 15 % 6 {
+    match byte / 15 % 6 {
         0 => place,
         1 => place.when(Discriminator::one_of(0, 0, [code])),
         2 => place.when(Discriminator::one_of(0, 0, [code]).optional()),
@@ -1618,10 +1554,6 @@ fn fuzz_place(seed: &mut impl Iterator<Item = u8>) -> edifact::SegmentPlace {
                 .optional()
                 .accept_unclaimed(),
         ),
-    };
-    match fuzz_max(seed) {
-        Some(max) => place.with_max(max),
-        None => place,
     }
 }
 
@@ -1778,7 +1710,7 @@ fn fuzz_repetition_round_trip_is_stable() {
             };
 
             let ssa = ServiceStringAdvice {
-                repetition_sep: b'*',
+                repetition_sep: Some(b'*'),
                 ..ServiceStringAdvice::default()
             };
 

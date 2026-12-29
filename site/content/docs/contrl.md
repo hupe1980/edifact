@@ -1,7 +1,10 @@
 +++
 title = "CONTRL Acknowledgements"
-description = "Generate the ISO 9735-4 syntax and service report message — receipt, acknowledgement, and rejection with per-segment error placement — from a validation report, a broken interchange, or stored faults."
+description = "Generate CONTRL (ISO 9735-4) receipts, acknowledgements and rejections from a validation report, a broken interchange or stored faults."
 weight = 85
+
+[extra]
+seo_title = "Generate EDIFACT CONTRL acknowledgements"
 +++
 
 `CONTRL` tells a partner that their interchange arrived, was syntactically
@@ -15,8 +18,6 @@ A `CONTRL` reports on **syntax**, not content (§5.2): "acknowledged" means the
 interchange parsed and its envelope was consistent, not that anyone agreed to
 the order. Application replies (`APERAK`, `ORDRSP`, …) are out of scope.
 
----
-
 ## Receipt, acknowledgement, rejection
 
 §5.3.1 allows at most two `CONTRL` messages per subject interchange: an
@@ -29,7 +30,7 @@ optional receipt, then the result of the check.
 | **Rejection** | `4` | After a failed syntax check | `Contrl::from_report` |
 
 The second message is mandatory when the subject's `UNB` DE 0031 requests an
-acknowledgement: check `interchange.ack_requested()`.
+acknowledgement: check `interchange.header.acknowledgement_requested`.
 
 ```rust
 use edifact::{Contrl, from_bytes, validate_envelope};
@@ -54,8 +55,6 @@ assert_eq!(
 
 A clean interchange gets no `UCM` per message: the `UCI` acknowledgement
 covers every message inside it (§5.3.4).
-
----
 
 ## Reporting a failed check
 
@@ -91,8 +90,6 @@ assert!(wire.contains("UCD+12+2:1'"));
 
 Warnings are reported but do not reject: the interchange above stays
 acknowledged (`7`) and still names the value (§5.3.3).
-
----
 
 ## Where a finding lands
 
@@ -182,8 +179,6 @@ assert_eq!(
 # Ok::<(), edifact::EdifactError>(())
 ```
 
----
-
 ## Choosing the message identifier
 
 The `CONTRL`'s own `UNH` S009 depends on the syntax version of the interchange
@@ -231,8 +226,6 @@ assert!(syntax4.to_edifact_string()?.starts_with("UNH+IC4711+CONTRL:4:1:UN'"));
 A component that violates its representation — DE 0052, 0054, 0051 empty or
 longer than three characters, DE 0057 empty or longer than six — is
 `EdifactError::InvalidContrlIdentifier` naming the data element.
-
----
 
 ## Community rules: action codes and whole-interchange rejection
 
@@ -308,8 +301,6 @@ subject puts `4` without DE 0085 on the faulty message's `UCF` and on the `UCI`.
 Under any options, a `CONTRL` either fails to build or carries only permitted
 action codes and passes `validate_envelope`.
 
----
-
 ## Error-code mapping
 
 Every `EdifactError` maps to the narrowest DE 0085 code that is true of it
@@ -345,7 +336,8 @@ its level may not use.
 
 `SyntaxError::for_issue` maps a `ValidationIssue` by its stable code, so
 findings from any validator map. An issue with no stable code, such as a
-profile-rule finding, becomes `18`. `SyntaxError::from_code("38")` turns a
+profile-rule finding, maps by its `FindingKind`: `missing` is `13`, `code` and
+`representation` are `12`, `not_permitted` is `15`, anything else `18`. `SyntaxError::from_code("38")` turns a
 stored DE 0085 value back into its variant.
 
 `SyntaxError` is the current syntax 4 list plus two codes syntax 3 guides
@@ -354,8 +346,6 @@ the decimal sign, withdrawn from syntax 4 in 2003 because ISO 9735-1:2002 §10
 allows `.5`. Both are `UCD` only. `48` dependency condition violated (§11
 dependency notes) is `UCM`, `UCS` or `UCD`. No checker in this crate emits
 these three; they are for faults your own checks find.
-
----
 
 ## Answering an interchange that does not parse
 
@@ -495,8 +485,6 @@ assert_eq!(
 - When the scan ended on a terminal fault the subject is incomplete, and the
   `UCI` carries `4` whatever the scope: the rest was never checked.
 
----
-
 ## Faults found elsewhere, `CONTRL` sent later
 
 A `ContrlSubject` is what a `CONTRL` needs of the subject: the `UNB` address,
@@ -569,8 +557,6 @@ reference, or `1` when that is not a valid DE 0062 (a recovered interchange
 may carry a longer one). `with_message_reference` refuses an empty or
 over-14-character value (`E073`).
 
----
-
 ## Sending it
 
 A `CONTRL` travels in an interchange of its own, never inside a group (§5.3).
@@ -595,8 +581,6 @@ The reply `UNB` is an `InterchangeHeader` written with
 written. Identity values read back as the subject's. `UNT` DE 0074 and `UNZ`
 DE 0036 are computed from what was emitted; the bytes are in the declared
 repertoire (`to_interchange_string` decodes them).
-
----
 
 ## Parsing an inbound CONTRL
 
@@ -625,8 +609,6 @@ assert!(!report.has_errors());
 # Ok::<(), edifact::EdifactError>(())
 ```
 
----
-
 ## Scope
 
 This module generates and reads `CONTRL`. `AUTACK` (part 6) and `KEYMAN`
@@ -635,8 +617,6 @@ This module generates and reads `CONTRL`. `AUTACK` (part 6) and `KEYMAN`
 `UNO`…`UNP` **packages** carry binary data this crate does not tokenize: a
 subject carrying one raises `E044`, reported as `47` "envelope functionality
 not supported".
-
----
 
 ## Further reading
 

@@ -3,11 +3,18 @@
 //! Bytes are the crate's business: this module converts types and nothing
 //! else. Every check, limit and placement rule is `edifact`'s.
 
-use pyo3::exceptions::PyException;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::thread::ThreadId;
+
+use pyo3::conversion::FromPyObjectOwned;
+use pyo3::exceptions::{PyException, PyOverflowError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
 mod build;
+mod decode;
 mod faults;
+mod guide;
 mod parse;
 mod receive;
 mod validate;
@@ -146,6 +153,108 @@ pub(crate) fn to_py(family: Family, error: &edifact::EdifactError, input: Option
     err
 }
 
+/// `mutex` locked while attached to the interpreter.
+///
+/// Waiting happens detached: the thread holding the lock may itself be waiting
+/// for the GIL. `None` when an earlier holder panicked.
+pub(crate) fn lock<'a, T: Send>(py: Python<'_>, mutex: &'a Mutex<T>) -> Option<MutexGuard<'a, T>> {
+    loop {
+        match mutex.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(_)) => return None,
+            Err(TryLockError::WouldBlock) => py.detach(|| drop(mutex.lock())),
+        }
+    }
+}
+
+/// A resource whose work may call back into Python: one thread at a time, and
+/// a re-entrant call is refused instead of waiting for itself.
+pub(crate) struct Exclusive<T> {
+    inner: Mutex<T>,
+    holder: Mutex<Option<ThreadId>>,
+}
+
+impl<T: Send> Exclusive<T> {
+    pub(crate) fn new(inner: T) -> Self {
+        Self {
+            inner: Mutex::new(inner),
+            holder: Mutex::new(None),
+        }
+    }
+
+    /// `f` over the resource, waiting (detached) for another thread to finish.
+    pub(crate) fn with<R>(&self, py: Python<'_>, f: impl FnOnce(&mut T) -> R) -> PyResult<R> {
+        let failed = || PyRuntimeError::new_err("the iterator failed earlier");
+        let me = std::thread::current().id();
+        if *lock(py, &self.holder).ok_or_else(failed)? == Some(me) {
+            return Err(PyValueError::new_err("the iterator is already executing"));
+        }
+        let mut inner = lock(py, &self.inner).ok_or_else(failed)?;
+        *lock(py, &self.holder).ok_or_else(failed)? = Some(me);
+        let result = f(&mut inner);
+        *lock(py, &self.holder).ok_or_else(failed)? = None;
+        Ok(result)
+    }
+}
+
+/// Position of the first item for which `is` holds within `start..stop`, both
+/// clamped as `list.index` clamps them.
+pub(crate) fn find(
+    len: usize,
+    start: isize,
+    stop: Option<isize>,
+    mut is: impl FnMut(usize) -> bool,
+) -> Option<usize> {
+    let clamp = |at: isize| {
+        if at < 0 {
+            len.saturating_sub(at.unsigned_abs())
+        } else {
+            at.unsigned_abs().min(len)
+        }
+    };
+    (clamp(start)..stop.map_or(len, clamp)).find(|&i| is(i))
+}
+
+pub(crate) fn not_found(what: &str) -> PyErr {
+    PyValueError::new_err(format!("the value is not in the {what}"))
+}
+
+/// The hash of `value`, stable within a process.
+pub(crate) fn hash_of(value: &impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// `error` as `family` raises it, with `message` in place of its text.
+pub(crate) fn to_py_saying(family: Family, error: &edifact::EdifactError, message: &str) -> PyErr {
+    let err = to_py(family, error, None);
+    Python::attach(|py| {
+        let text = format!("{}: {message}", error.stable_code());
+        // As in `to_py`: this cannot fail on a fresh exception.
+        let _ = err.value(py).setattr("args", (text,));
+    });
+    err
+}
+
+/// An optional limit; a negative or too large one is a `ValueError`.
+pub(crate) fn limit<'py, T: FromPyObjectOwned<'py>>(
+    name: &str,
+    value: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Option<T>> {
+    let Some(value) = value.filter(|value| !value.is_none()) else {
+        return Ok(None);
+    };
+    value.extract::<T>().map(Some).map_err(|error| {
+        let error: PyErr = error.into();
+        if error.is_instance_of::<PyOverflowError>(value.py()) {
+            PyValueError::new_err(format!("{name} is out of range"))
+        } else {
+            error
+        }
+    })
+}
+
 /// What a sequence `__getitem__` was asked for.
 pub(crate) enum Index {
     One(usize),
@@ -185,12 +294,17 @@ impl Limits {
     #[new]
     #[pyo3(signature = (*, max_segment_bytes=None, max_message_bytes=None, max_input_bytes=None, max_segments=None, max_messages=None))]
     fn new(
-        max_segment_bytes: Option<usize>,
-        max_message_bytes: Option<u64>,
-        max_input_bytes: Option<u64>,
-        max_segments: Option<usize>,
-        max_messages: Option<usize>,
-    ) -> Self {
+        max_segment_bytes: Option<&Bound<'_, PyAny>>,
+        max_message_bytes: Option<&Bound<'_, PyAny>>,
+        max_input_bytes: Option<&Bound<'_, PyAny>>,
+        max_segments: Option<&Bound<'_, PyAny>>,
+        max_messages: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let max_segment_bytes = limit::<usize>("max_segment_bytes", max_segment_bytes)?;
+        let max_message_bytes = limit::<u64>("max_message_bytes", max_message_bytes)?;
+        let max_input_bytes = limit::<u64>("max_input_bytes", max_input_bytes)?;
+        let max_segments = limit::<usize>("max_segments", max_segments)?;
+        let max_messages = limit::<usize>("max_messages", max_messages)?;
         let mut config = edifact::ReaderConfig::default();
         if let Some(limit) = max_segment_bytes {
             config.max_segment_bytes = limit;
@@ -207,7 +321,7 @@ impl Limits {
         if max_messages.is_some() {
             config.max_messages = max_messages;
         }
-        Self(config)
+        Ok(Self(config))
     }
 
     /// No limits at all: for input you trust.
@@ -270,6 +384,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     parse::register(m)?;
     receive::register(m)?;
     validate::register(m)?;
+    guide::register(m)?;
     build::register(m)?;
     faults::register(m)?;
     Ok(())

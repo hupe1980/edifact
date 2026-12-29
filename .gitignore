@@ -23,8 +23,7 @@ target
 # Custom
 REVIEW.md
 FINDINGS.md
-FEEDBACK_MAKO.md
-FEEDBACK_UMBRELLA.md
+FEEDBACK_*.md
 .DS_Store
 # Zola build output and search index
 site/public/

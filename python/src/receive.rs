@@ -1,7 +1,11 @@
 //! Receiving: `recover`, fault locations and CONTRL bytes.
 
+use std::borrow::Cow;
+
 use edifact::contrl::{ContrlLocation, SyntaxError};
-use edifact::{Contrl, ContrlOptions, ContrlSubject, RecoveredInterchange, RecoveryConfig};
+use edifact::{
+    Contrl, ContrlOptions, ContrlSubject, EdifactError, RecoveredInterchange, RecoveryConfig,
+};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use self_cell::self_cell;
@@ -51,9 +55,7 @@ struct Stamp {
 }
 
 fn stamp(prepared: &Bound<'_, PyAny>, syntax_version: edifact::SyntaxVersion) -> PyResult<Stamp> {
-    let field = |name: &str| -> PyResult<u32> { prepared.getattr(name)?.extract() };
-    let (year, month, day) = (field("year")?, field("month")?, field("day")?);
-    let (hour, minute) = (field("hour")?, field("minute")?);
+    let (year, [month, day, hour, minute]) = crate::build::date_fields(prepared)?;
     let date = if matches!(
         syntax_version,
         edifact::SyntaxVersion::V4 | edifact::SyntaxVersion::X
@@ -80,40 +82,62 @@ fn syntax_error(code: &str) -> PyResult<SyntaxError> {
     })
 }
 
-/// CONTRL interchange bytes for `locations` in `recovered`.
+/// The repertoire of a reply when the caller names none.
+const DEFAULT_CHARSET: &str = "UNOC";
+
+/// CONTRL interchange bytes for `locations` in `recovered`. Without `charset`
+/// the reply is `UNOC`, or in the subject's own repertoire when `UNOC` cannot
+/// carry the names it copies.
 #[allow(clippy::too_many_arguments)]
 fn contrl_bytes(
     recovered: &RecoveredInterchange<'_>,
     locations: &[ContrlLocation],
     control_ref: &str,
     at: &Stamp,
-    charset: &str,
+    charset: Option<&str>,
     syntax_version: edifact::SyntaxVersion,
     message_ref: Option<&str>,
-) -> Result<Vec<u8>, (Family, edifact::EdifactError)> {
-    let subject = ContrlSubject::recovered(recovered).map_err(|e| (Family::Envelope, e))?;
+) -> Result<Vec<u8>, Box<(Family, EdifactError)>> {
+    let at_family = |family| move |error| Box::new((family, error));
+    let subject = ContrlSubject::recovered(recovered).map_err(at_family(Family::Envelope))?;
     let mut contrl = Contrl::from_locations(&subject, locations, &ContrlOptions::default())
-        .map_err(|e| (Family::Usage, e))?;
+        .map_err(at_family(Family::Usage))?;
     if let Some(reference) = message_ref {
         contrl = contrl
             .with_message_reference(reference)
-            .map_err(|e| (Family::Usage, e))?;
+            .map_err(at_family(Family::Usage))?;
     }
-    contrl
-        .to_interchange_bytes(
+    let bytes = |charset: &str| {
+        contrl.to_interchange_bytes(
             charset,
             syntax_version.code(),
             &at.date,
             &at.time,
             control_ref,
         )
-        .map_err(|e| (Family::Write, e))
+    };
+    match (bytes(charset.unwrap_or(DEFAULT_CHARSET)), charset) {
+        (Err(EdifactError::CharacterNotInRepertoire { .. }), None) => {
+            bytes(subject.address().syntax_identifier())
+        }
+        (result, _) => result,
+    }
+    .map_err(at_family(Family::Write))
 }
 
-/// Scan `owner` within `config`.
-fn scan(py: Python<'_>, owner: Owner, limits: Option<&Limits>) -> Scan {
+/// Scan `owner` within `limits`, decoded from the encoding its `UNB` declares
+/// when `decode` is set.
+fn scan(py: Python<'_>, owner: Owner, limits: Option<&Limits>, decode: bool) -> Scan {
     let config = RecoveryConfig::new().reader(config(limits));
     py.detach(|| {
+        let owner = if decode && !matches!(owner, Owner::Str(_)) {
+            match crate::decode::decode_past_faults(owner.bytes()) {
+                Cow::Borrowed(_) => owner,
+                Cow::Owned(decoded) => Owner::Owned(decoded),
+            }
+        } else {
+            owner
+        };
         Scan::new(owner, |owner| {
             RecoveredInterchange::scan(owner.bytes(), &config)
         })
@@ -148,7 +172,7 @@ impl Recovered {
     }
 
     /// A CONTRL interchange reporting `locations`, addressed back to the sender.
-    #[pyo3(signature = (locations, *, control_ref, prepared, charset="UNOC", syntax_version=crate::build::VersionArg::DEFAULT, message_ref=None), text_signature = "($self, locations, *, control_ref, prepared, charset=\"UNOC\", syntax_version=3, message_ref=None)")]
+    #[pyo3(signature = (locations, *, control_ref, prepared, charset=None, syntax_version=crate::build::VersionArg::DEFAULT, message_ref=None), text_signature = "($self, locations, *, control_ref, prepared, charset=None, syntax_version=3, message_ref=None)")]
     #[allow(clippy::too_many_arguments)]
     fn contrl<'py>(
         &self,
@@ -156,7 +180,7 @@ impl Recovered {
         locations: Vec<PyRef<'py, FaultLocation>>,
         control_ref: &str,
         prepared: &Bound<'py, PyAny>,
-        charset: &str,
+        charset: Option<&str>,
         syntax_version: crate::build::VersionArg,
         message_ref: Option<&str>,
     ) -> PyResult<Bound<'py, PyBytes>> {
@@ -177,7 +201,7 @@ impl Recovered {
                     )
                 })
             })
-            .map_err(|(family, error)| to_py(family, &error, None))?;
+            .map_err(|failed| to_py(failed.0, &failed.1, None))?;
         Ok(PyBytes::new(py, &bytes))
     }
 
@@ -192,38 +216,41 @@ impl Recovered {
     }
 }
 
-/// Scan `data` past its faults.
+/// Scan `data` past its faults, decoding it unless `decode` is false.
 #[pyfunction]
-#[pyo3(signature = (data, *, limits=None))]
+#[pyo3(signature = (data, *, limits=None, decode=true))]
 fn recover(
     py: Python<'_>,
     data: &Bound<'_, PyAny>,
     limits: Option<&Limits>,
+    decode: bool,
 ) -> PyResult<Recovered> {
     let owner = crate::parse::owner_of(py, data, config(limits).max_input_bytes)?;
     Ok(Recovered {
-        scan: scan(py, owner, limits),
+        scan: scan(py, owner, limits, decode),
     })
 }
 
 /// The CONTRL interchange for `data`: every fault the scan finds, located.
 #[pyfunction]
-#[pyo3(signature = (data, *, control_ref, prepared, charset="UNOC", syntax_version=crate::build::VersionArg::DEFAULT, message_ref=None, limits=None), text_signature = "(data, *, control_ref, prepared, charset=\"UNOC\", syntax_version=3, message_ref=None, limits=None)")]
+#[pyo3(signature = (data, *, control_ref, prepared, charset=None, syntax_version=crate::build::VersionArg::DEFAULT, message_ref=None, limits=None, decode=true), text_signature = "(data, *, control_ref, prepared, charset=None, syntax_version=3, message_ref=None, limits=None, decode=True)")]
 #[allow(clippy::too_many_arguments)]
 fn acknowledge<'py>(
     py: Python<'py>,
     data: &Bound<'py, PyAny>,
     control_ref: &str,
     prepared: &Bound<'py, PyAny>,
-    charset: &str,
+    charset: Option<&str>,
     syntax_version: crate::build::VersionArg,
     message_ref: Option<&str>,
     limits: Option<&Limits>,
+    decode: bool,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let owner = crate::parse::owner_of(py, data, config(limits).max_input_bytes)?;
     let syntax_version = syntax_version.resolve()?;
     let at = stamp(prepared, syntax_version)?;
-    let scan = scan(py, owner, limits);
+    let hint = crate::parse::path_hint(&owner);
+    let scan = scan(py, owner, limits, decode);
     // The scan is dropped here too, without the GIL.
     let bytes = py
         .detach(move || {
@@ -240,7 +267,15 @@ fn acknowledge<'py>(
                 )
             })
         })
-        .map_err(|(family, error)| to_py(family, &error, None))?;
+        .map_err(|failed| {
+            let (family, error) = *failed;
+            let raised = to_py(family, &error, None);
+            if let (Family::Envelope, Some(hint)) = (family, hint) {
+                // As in `to_py`: this cannot fail on a fresh exception.
+                let _ = raised.value(py).call_method1("add_note", (hint,));
+            }
+            raised
+        })?;
     Ok(PyBytes::new(py, &bytes))
 }
 

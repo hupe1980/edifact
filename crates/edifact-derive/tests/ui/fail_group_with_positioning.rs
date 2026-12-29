@@ -1,17 +1,9 @@
-#[path = "support.rs"]
-mod support;
+use edifact::EdifactSerialize;
 
-pub use support::edifact::{
-    Element, EdifactDeserialize, EdifactError, EdifactEvent, EdifactSegmentTag,
-    EdifactSerialize, EventEmitter, Segment, SegmentSliceExt};
-
-extern crate self as edifact;
-
-use edifact_derive::EdifactSerialize as DeriveEdifactSerialize;
-
-#[derive(DeriveEdifactSerialize)]
+#[derive(EdifactSerialize)]
 struct Message {
     #[edifact(group, element = 0)]
-    lines: Vec<String>}
+    lines: Vec<String>,
+}
 
 fn main() {}

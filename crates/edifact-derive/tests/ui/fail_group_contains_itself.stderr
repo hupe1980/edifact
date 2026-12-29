@@ -1,0 +1,5 @@
+error: field `lines`: a group cannot contain itself
+  --> tests/ui/fail_group_contains_itself.rs:14:5
+   |
+14 |     lines: Vec<Group>,
+   |     ^^^^^

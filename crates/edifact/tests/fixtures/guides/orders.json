@@ -1,0 +1,57 @@
+{
+  "format": "edifact-guide",
+  "format_version": 1,
+  "title": "Example ORDERS guide",
+  "message": { "type": "ORDERS", "version": "D", "release": "96A", "agency": "UN" },
+  "structure": [
+    { "place": "0010", "segment": "BGM", "status": "M", "max": 1, "elements": [
+      { "id": "C002", "status": "R", "components": [
+        { "id": "1001", "status": "R", "codes": ["220", "221"] }
+      ] },
+      { "id": "C106", "status": "R", "components": [
+        { "id": "1004", "status": "R", "repr": "an..35" },
+        { "id": "1056", "status": "N" }
+      ] },
+      { "id": "1225", "status": "O", "codes": ["9"], "open": true }
+    ] },
+    { "place": "0020", "segment": "DTM", "status": "R", "max": 1, "name": "Document date", "elements": [
+      { "id": "C507", "status": "R", "components": [
+        { "id": "2005", "status": "R", "codes": ["137"] },
+        { "id": "2380", "status": "R", "repr": "an..35" },
+        { "id": "2379", "status": "R", "codes": ["102", "203"] }
+      ] }
+    ] },
+    { "place": "0030", "segment": "DTM", "status": "O", "max": 2, "name": "Delivery date", "elements": [
+      { "id": "C507", "status": "R", "components": [
+        { "id": "2005", "status": "R", "codes": ["2", "64"] },
+        { "id": "2380", "status": "R", "repr": "an..35" },
+        { "id": "2379", "status": "R", "codes": ["102"] }
+      ] }
+    ] },
+    { "group": "SG2", "status": "R", "max": 1, "name": "Buyer", "children": [
+      { "place": "0040", "segment": "NAD", "status": "M", "max": 1, "elements": [
+        { "id": "3035", "status": "M", "codes": ["BY"] },
+        { "id": "C082", "status": "R", "components": [
+          { "id": "3039", "status": "M", "repr": "n13" }
+        ] }
+      ] },
+      { "group": "SG3", "status": "O", "max": 1, "children": [
+        { "place": "0050", "segment": "CTA", "status": "M", "max": 1 }
+      ] }
+    ] },
+    { "group": "SG2", "status": "R", "max": 1, "name": "Supplier", "children": [
+      { "place": "0060", "segment": "NAD", "status": "M", "max": 1, "elements": [
+        { "id": "3035", "status": "M", "codes": ["SU"] },
+        { "id": "C082", "status": "R", "components": [
+          { "id": "3039", "status": "M", "repr": "n13" }
+        ] }
+      ] }
+    ] },
+    { "group": "SG25", "status": "M", "max": 9999, "children": [
+      { "place": "0070", "segment": "LIN", "status": "M", "max": 1 },
+      { "place": "0080", "segment": "QTY", "status": "R", "max": 1 },
+      { "place": "0090", "segment": "FTX", "status": "N", "max": 1 }
+    ] },
+    { "place": "0100", "segment": "UNS", "status": "M", "max": 1 }
+  ]
+}

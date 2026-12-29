@@ -1,27 +1,16 @@
-#[path = "support.rs"]
-mod support;
+use edifact::{EdifactDeserialize, EdifactSerialize};
 
-pub use support::edifact::{
-    CompositeElement, Element, EdifactCompositeDeserialize, EdifactCompositeSerialize,
-    EdifactDeserialize, EdifactError, EdifactEvent, EdifactSegmentTag, EdifactSerialize,
-    EventEmitter, Segment, composite_element,
-    SegmentSliceExt};
-
-extern crate self as edifact;
-
-use edifact_derive::{
-    EdifactDeserialize as DeriveEdifactDeserialize,
-    EdifactSerialize as DeriveEdifactSerialize};
-
-#[derive(DeriveEdifactSerialize, DeriveEdifactDeserialize)]
+#[derive(EdifactSerialize, EdifactDeserialize)]
 #[edifact(segment = "RFF")]
 struct RffSegment {
     #[edifact(element = 0, composite)]
-    reference: Vec<String>}
+    reference: Vec<String>,
+}
 
-#[derive(DeriveEdifactSerialize)]
+#[derive(EdifactSerialize)]
 struct Message {
     #[edifact(composite)]
-    rff: RffSegment}
+    rff: RffSegment,
+}
 
 fn main() {}

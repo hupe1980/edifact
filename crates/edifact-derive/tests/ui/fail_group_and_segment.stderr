@@ -1,0 +1,5 @@
+error: a struct is either one segment (`segment = ...`) or a segment group (`group = ...`)
+ --> tests/ui/fail_group_and_segment.rs:4:28
+  |
+4 | #[edifact(segment = "LIN", group = "SG1")]
+  |                            ^^^^^

@@ -1,0 +1,5 @@
+error: a qualifier pattern matches several codes; add a field at element = 0 to hold the one that was read
+ --> tests/ui/fail_qualifier_pattern_without_field.rs:4:28
+  |
+4 | #[edifact(segment = "NAD", qualifier = "M*")]
+  |                            ^^^^^^^^^

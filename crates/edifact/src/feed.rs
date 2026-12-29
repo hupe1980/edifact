@@ -3,8 +3,8 @@
 use std::io::{BufRead, Read};
 
 use crate::parser::{
-    OwnedSegmentStream, ReaderConfig, SlowCursor, StreamState, find_unescaped_term,
-    is_inter_segment_ws,
+    OwnedSegmentStream, ReaderConfig, SlowCursor, StreamState, is_inter_segment_ws,
+    resume_unescaped_term,
 };
 use crate::tokenizer::UTF8_BOM;
 use crate::{EdifactError, OwnedSegment};
@@ -73,6 +73,8 @@ pub struct FeedParser {
     pending: Option<EdifactError>,
     /// Absolute offset up to which the buffer is known to hold whole segments.
     decided_until: u64,
+    /// Absolute offset up to which the buffer was searched for a terminator.
+    scanned_until: u64,
 }
 
 impl Default for FeedParser {
@@ -107,6 +109,7 @@ impl FeedParser {
             finished: false,
             pending: None,
             decided_until: 0,
+            scanned_until: 0,
         }
     }
 
@@ -173,6 +176,7 @@ impl FeedParser {
     /// `UNA` through the reader's own `read_una`; the first segment is left to
     /// the reader's head step, which settles the repetition separator.
     fn ready_head(&mut self) -> Result<bool, EdifactError> {
+        self.stream.check_override()?;
         if self.stream.stream_offset == 0 {
             let rest = self.stream.reader.remaining();
             if rest.len() < UTF8_BOM.len() && UTF8_BOM.starts_with(rest) {
@@ -232,15 +236,23 @@ impl FeedParser {
             return true;
         }
         let ssa = self.stream.ssa;
-        if let Some(end) = last_unescaped(rest, ssa.segment_term, ssa.release_char)
-            .or_else(|| find_unescaped_term(rest, ssa.segment_term, ssa.release_char))
-        {
-            // Every segment that starts before this terminator ends at or
-            // before it. Only once the delimiters are settled: a `UNA` still
-            // to come could change them.
-            if self.stream.state == StreamState::Running {
-                self.decided_until = self.stream.stream_offset + end as u64 + 1;
+        let start = self.stream.stream_offset;
+        // Only the bytes added since the last search are searched.
+        let mut scanned = self.scanned_until.saturating_sub(start) as usize;
+        let last = last_unescaped(&rest[scanned..], ssa.segment_term, ssa.release_char);
+        let end = match last {
+            Some(at) => {
+                scanned += at + 1;
+                Some(scanned)
             }
+            None => resume_unescaped_term(rest, &mut scanned, ssa.segment_term, ssa.release_char)
+                .map(|at| at + 1),
+        };
+        self.scanned_until = start.saturating_add(scanned as u64);
+        if let Some(end) = end {
+            // Every segment that starts before this terminator ends at or
+            // before it.
+            self.decided_until = start.saturating_add(end as u64);
             return true;
         }
         rest.len() > self.max_segment_bytes.saturating_add(1)
@@ -258,12 +270,12 @@ impl FeedParser {
 
 /// The last unescaped `term` in `buf`: escaped iff an odd run of `release`
 /// characters precedes it (each pair is one released release character).
-fn last_unescaped(buf: &[u8], term: u8, release: u8) -> Option<usize> {
+fn last_unescaped(buf: &[u8], term: u8, release: Option<u8>) -> Option<usize> {
     let at = memchr::memrchr(term, buf)?;
     let run = buf[..at]
         .iter()
         .rev()
-        .take_while(|&&b| b == release)
+        .take_while(|&&b| Some(b) == release)
         .count();
     (run % 2 == 0).then_some(at)
 }

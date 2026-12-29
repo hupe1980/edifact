@@ -108,13 +108,13 @@
 //! | Data element | Versions 1–3 | Version 4 |
 //! |---|---|---|
 //! | 0008, 0014 | `an..14` | `an..35` |
-//! | 0017 | `n6` (`YYMMDD`) | `n8` (`CCYYMMDD`) |
+//! | 0017 | `n6` (`YYMMDD`) | `n8` (`CCYYMMDD`), in `X` too |
 //! | 0051 | `an..2` | `an..3` |
 //! | 0074 | `n..6` | `n..10` |
 //! | 0135 | `a3` | `an..3` |
 //!
-//! Versions 1 and 2 use the version 3 forms. `UNB` S001 DE 0002 selects the
-//! form; any value other than `1`–`4` (syntax `X` included) is refused by the
+//! Syntax `X` uses the version 3 forms except for DE 0017. `UNB` S001 DE 0002
+//! selects the form; any value other than `1`–`4` and `X` is refused by the
 //! envelope with [`UnsupportedSyntaxVersion`](EdifactError::UnsupportedSyntaxVersion)
 //! (`E059`), and either form is then accepted.
 

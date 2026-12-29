@@ -35,14 +35,16 @@
 //! For each segment, innermost open group first:
 //!
 //! 1. **The innermost group's own candidates.** Open: its child-group triggers,
-//!    in declaration order. Ordered: its current entry, then later entries;
-//!    the first that matches wins, except that a place already at its `max`
-//!    yields to a later entry that also matches.
+//!    in declaration order. Ordered: its current entry, then later entries.
+//!    The first that matches and is below its `max` wins.
 //! 2. **The reachable places of each enclosing group, innermost first.** Open:
 //!    all its child-group triggers. Ordered: its current and later entries — so
 //!    a repeated group trigger opens the next occurrence. A match closes the
 //!    groups inside it.
-//! 3. **Otherwise**, in an open group the segment is a direct segment of it; in
+//! 3. **A place at its `max`** takes the segment only when no level has room
+//!    for it, or only a place behind one still below its `min`: the innermost
+//!    such place, as an occurrence beyond its maximum.
+//! 4. **Otherwise**, in an open group the segment is a direct segment of it; in
 //!    an ordered group it is unplaced.
 //!
 //! Step 1 comes first because the same trigger tag can appear at more
@@ -100,32 +102,36 @@
 //!
 //! # Example
 //!
-//! ```rust,ignore
+//! ```
+//! # let segments: Vec<_> = edifact::from_bytes(b"UNH+1+ORDERS:D:96A:UN'BGM+220'LIN+1'UNT+4+1'")
+//! #     .collect::<Result<_, _>>()?;
 //! use edifact::group::{GroupDef, group_segments_indexed};
 //!
 //! static SG32: &[GroupDef] = &[GroupDef::new("SG32", "PRI")];
-//! static ORDERS_GROUPS: &[GroupDef] = &[
+//! static ORDERS: &[GroupDef] = &[
 //!     GroupDef::new("SG2", "NAD"),
 //!     GroupDef::with_children("SG7", "LIN", SG32),
 //! ];
 //!
-//! let root = group_segments_indexed(&segments, ORDERS_GROUPS, "ROOT");
+//! let root = group_segments_indexed(&segments, ORDERS, "ROOT");
 //! for child in &root.children {
-//!     let child_segs = &segments[child.total_span.clone()];
-//!     println!("{} #{}: {} segments", child.definition, child.occurrence_index, child_segs.len());
+//!     let count = segments[child.total_span.clone()].len();
+//!     println!("{} #{}: {count} segments", child.definition, child.occurrence_index);
 //! }
+//! # Ok::<(), edifact::EdifactError>(())
 //! ```
 
-use crate::report::{GroupPath, GroupStep, ValidationIssue};
+pub(crate) use crate::report::GroupPath;
+use crate::report::{GroupStep, ValidationIssue};
 use crate::validator::ValidationLayer;
-use crate::{EdifactError, Segment};
+use crate::{EdifactDeserialize, EdifactError, EdifactGroup, Segment};
 use smallvec::SmallVec;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 /// Deepest group nesting [`GroupDefBuilder::build`] and [`GroupSchema`] accept.
-const MAX_DEPTH: usize = 64;
+pub(crate) const MAX_DEPTH: usize = 64;
 
 // ── storage ───────────────────────────────────────────────────────────────────
 
@@ -347,6 +353,8 @@ pub struct SegmentPlace {
     tag: Text,
     id: Option<Text>,
     discriminators: Option<Arc<[Discriminator]>>,
+    /// The type whose segments fill the place ([`of`](Self::of)).
+    matcher: Option<fn(&Segment<'_>) -> bool>,
     min: u32,
     max: Option<u32>,
 }
@@ -359,8 +367,19 @@ impl SegmentPlace {
             tag: Text::Static(tag),
             id: None,
             discriminators: None,
+            matcher: None,
             min: 0,
             max: None,
+        }
+    }
+
+    /// A place for the segments `T` describes: its tag and its qualifier,
+    /// wildcards included ([`matches_segment`](crate::EdifactSegmentTag::matches_segment)).
+    #[must_use]
+    pub fn of<T: crate::EdifactSegmentTag>() -> Self {
+        Self {
+            matcher: Some(T::matches_segment),
+            ..Self::new(T::SEGMENT_TAG)
         }
     }
 
@@ -436,6 +455,7 @@ impl SegmentPlace {
     fn matches(&self, segment: &Segment<'_>, tables: &Tables) -> bool {
         let tag = self.tag();
         segment.tag() == tag
+            && self.matcher.is_none_or(|matches| matches(segment))
             && self
                 .discriminators()
                 .iter()
@@ -768,6 +788,12 @@ fn check_group(group: &GroupDef, depth: usize) -> Result<(), EdifactError> {
     }
     check_bounds(name, group.min, group.max)?;
     check_place(name, &group.trigger)?;
+    if group.trigger.min > 1 || group.trigger.max.is_some_and(|max| max != 1) {
+        return Err(invalid(
+            name,
+            "a trigger occurs once; set min and max on the group",
+        ));
+    }
     let (members, _) = group.members();
     for j in 0..members.len() {
         match members.get(j) {
@@ -786,13 +812,6 @@ fn check_group(group: &GroupDef, depth: usize) -> Result<(), EdifactError> {
 /// Produced by [`group_segments_indexed`] and [`GroupSchema::resolve`].  To
 /// access the actual segments use the original `&[Segment<'a>]` together with
 /// [`total_span`]:
-///
-/// ```rust,ignore
-/// let indexed = group_segments_indexed(&segments, MY_SCHEMA, "ROOT");
-/// for child in &indexed.children {
-///     let child_segs = &segments[child.total_span.clone()];
-/// }
-/// ```
 ///
 /// Marked `#[non_exhaustive]`: only the resolver builds trees.
 ///
@@ -813,10 +832,6 @@ pub struct SegmentGroupIndexed<'a> {
     ///
     /// Use this to slice the original `&[Segment<'_>]` to get every segment
     /// belonging to this group:
-    ///
-    /// ```rust,ignore
-    /// let all_sg2_segs = &segments[sg2.total_span.clone()];
-    /// ```
     ///
     /// To iterate over only the segments that belong *directly* to this group
     /// (excluding descendants), use [`direct_segment_indices`].
@@ -1087,18 +1102,6 @@ impl<'t, 'a> Iterator for Descendants<'t, 'a> {
 /// `group_segments_indexed` pairs naturally with
 /// [`ValidationContext::validate_grouped`][crate::ValidationContext::validate_grouped] to enforce group-presence rules:
 ///
-/// ```rust,ignore
-/// use edifact::{ProfileRulePack, ValidationContext};
-///
-/// let pack = ProfileRulePack::new("MY-PROFILE")
-///     .require_segment_in_group("SG5", "DTM", "SG5-DTM-M")
-///     .forbid_segment_in_group("SG1", "LOC", "SG1-LOC-F");
-/// let ctx = ValidationContext::builder().with_profile_pack(pack).build();
-///
-/// let tree = group_segments_indexed(&segments, SCHEMA, "ORDERS");
-/// let report = ctx.validate_grouped(&tree, &segments);
-/// ```
-///
 /// # What a group spans
 ///
 /// In open groups grouping is driven purely by trigger tags: a group runs from
@@ -1342,6 +1345,22 @@ pub struct GroupResolution<'s> {
     overflows: Vec<Overflow<'s>>,
 }
 
+/// A place of a group instance: see [`GroupResolution::members`].
+pub(crate) enum Member<'s> {
+    Segment(&'s SegmentPlace),
+    Group(&'s GroupDef),
+}
+
+/// How often a [`Member`] occurs in one instance.
+pub(crate) struct MemberCount<'s> {
+    pub(crate) place: Member<'s>,
+    pub(crate) count: u32,
+    /// Index of the segment (a group's trigger) of the latest occurrence.
+    pub(crate) latest: Option<usize>,
+    pub(crate) instance: usize,
+    pub(crate) span: Range<usize>,
+}
+
 /// What a resolution keeps about each instance after the tree is built.
 #[derive(Debug)]
 struct NodeInfo<'s> {
@@ -1352,6 +1371,8 @@ struct NodeInfo<'s> {
     members: Members<'s>,
     first: usize,
     counts: SmallVec<[u32; 8]>,
+    latest: SmallVec<[usize; 8]>,
+    span: Range<usize>,
 }
 
 impl<'s> GroupResolution<'s> {
@@ -1374,7 +1395,9 @@ impl<'s> GroupResolution<'s> {
                 occurrence: node.occurrence,
                 members: node.members,
                 first: node.first,
-                counts: node.counts.clone(),
+                counts: std::mem::take(&mut node.counts),
+                latest: std::mem::take(&mut node.latest),
+                span: node.start..node.end,
             });
             trees.push(Some(node.into_indexed()));
         }
@@ -1430,7 +1453,7 @@ impl<'s> GroupResolution<'s> {
         self.instance_path(self.slots.get(index)?.instance)
     }
 
-    fn instance_path(&self, mut instance: usize) -> Option<GroupPath> {
+    pub(crate) fn instance_path(&self, mut instance: usize) -> Option<GroupPath> {
         let mut steps = Vec::new();
         while let Some(parent) = self.nodes[instance].parent {
             let node = &self.nodes[instance];
@@ -1439,6 +1462,28 @@ impl<'s> GroupResolution<'s> {
         }
         steps.reverse();
         GroupPath::new(steps)
+    }
+
+    /// The segments spanned by the instance holding segment `index`.
+    pub(crate) fn instance_span(&self, index: usize) -> Range<usize> {
+        self.nodes[self.slots[index].instance].span.clone()
+    }
+
+    /// Every place of every group instance with its occurrences; a group's own
+    /// trigger, which always occurs once, is left out.
+    pub(crate) fn members(&self) -> impl Iterator<Item = MemberCount<'s>> + '_ {
+        self.nodes.iter().enumerate().flat_map(|(instance, node)| {
+            (node.first..node.members.len()).map(move |j| MemberCount {
+                place: match node.members.get(j) {
+                    Cand::Seg(place) => Member::Segment(place),
+                    Cand::Group(group) => Member::Group(group),
+                },
+                count: node.counts[j],
+                latest: (node.counts[j] > 0).then(|| node.latest[j]),
+                instance,
+                span: node.span.clone(),
+            })
+        })
     }
 
     /// The validation issues this resolution implies, in segment order, then
@@ -1504,23 +1549,10 @@ impl<'s> GroupResolution<'s> {
             let Some(segment) = segments.get(overflow.index) else {
                 continue;
             };
-            let (err, id) = match overflow.cand {
-                Cand::Seg(place) => (
-                    EdifactError::TooManySegmentOccurrences {
-                        tag: segment.tag().to_owned(),
-                        max: place.max.unwrap_or(u32::MAX),
-                        span: segment.span,
-                    },
-                    place.id(),
-                ),
-                Cand::Group(group) => (
-                    EdifactError::TooManyGroupOccurrences {
-                        group: group.name().to_owned(),
-                        max: group.max.unwrap_or(u32::MAX),
-                        span: segment.span,
-                    },
-                    group.id(),
-                ),
+            let err = overflow.error(segment);
+            let id = match overflow.cand {
+                Cand::Seg(place) => place.id(),
+                Cand::Group(group) => group.id(),
             };
             let path = self.instance_path(overflow.instance);
             keyed.push((
@@ -1551,15 +1583,251 @@ impl<'s> GroupResolution<'s> {
                         .as_ref()
                         .map_or_else(|| node.name.to_owned(), ToString::to_string),
                 };
-                keyed.push((
-                    usize::MAX,
-                    finish(crate::validator::issue_from_error(err), None, path, id),
-                ));
+                let mut issue = crate::validator::issue_from_error(err);
+                // Where it belongs: the segment that opened the instance.
+                if let Some(first) = segments.get(node.span.start) {
+                    issue = issue.with_span(first.span);
+                }
+                keyed.push((usize::MAX, finish(issue, None, path, id)));
             }
         }
 
         keyed.sort_by_key(|(key, _)| *key);
         keyed.into_iter().map(|(_, issue)| issue).collect()
+    }
+}
+
+// ── typed reading ─────────────────────────────────────────────────────────────
+
+impl<'s> GroupResolution<'s> {
+    /// The root instance, for reading the message into a type.
+    #[must_use]
+    pub fn root<'r, 'd>(&'r self, segments: &'r [Segment<'d>]) -> GroupInstance<'r, 's, 'd> {
+        GroupInstance {
+            resolution: self,
+            group: &self.tree,
+            entries: match self.nodes[0].members {
+                Members::Entries(entries) => entries,
+                Members::Groups(_) => &[],
+            },
+            segments,
+        }
+    }
+
+    /// The first segment that has no place (unless `exempt`) or one too many,
+    /// as an error: a typed reader would otherwise lose it silently.
+    #[cfg(feature = "derive")]
+    pub(crate) fn first_misfit(
+        &self,
+        segments: &[Segment<'_>],
+        exempt: impl Fn(&Segment<'_>) -> bool,
+    ) -> Option<EdifactError> {
+        let unplaced = self.unplaced.iter().find_map(|u| {
+            let segment = segments.get(u.index).filter(|s| !exempt(s))?;
+            Some((
+                u.index,
+                EdifactError::SegmentNotPlaced {
+                    tag: segment.tag().to_owned(),
+                    reason: u.reason,
+                    span: segment.span,
+                },
+            ))
+        });
+        let overflow = self
+            .overflows
+            .first()
+            .and_then(|o| Some((o.index, o.error(segments.get(o.index)?))));
+        [unplaced, overflow]
+            .into_iter()
+            .flatten()
+            .min_by_key(|(index, _)| *index)
+            .map(|(_, error)| error)
+    }
+}
+
+/// One group instance of a [`GroupResolution`], read place by place: what an
+/// [`EdifactGroup`] is built from.
+///
+/// Places are numbered as the group declares them after its trigger, from 0;
+/// in the [`root`](GroupResolution::root), as the schema's entries.
+///
+/// ```
+/// use edifact::group::{Entry, GroupDef, GroupSchema, SegmentPlace};
+///
+/// let sg2 = GroupDef::builder("SG2", SegmentPlace::new("NAD"))
+///     .segment(SegmentPlace::new("LOC"))
+///     .build()?;
+/// let schema = GroupSchema::ordered(
+///     "ORDERS",
+///     [Entry::Segment(SegmentPlace::new("BGM")), Entry::Group(sg2)],
+/// )?;
+/// let message: Vec<_> = edifact::from_bytes(b"BGM+220'NAD+BY'LOC+7'NAD+SU'")
+///     .collect::<Result<_, _>>()?;
+/// let resolution = schema.resolve(&message);
+///
+/// let root = resolution.root(&message);
+/// assert_eq!(root.segments(0).count(), 1); // BGM
+/// let locations: Vec<usize> = root.groups(1).map(|nad| nad.segments(0).count()).collect();
+/// assert_eq!(locations, [1, 0]);
+/// # Ok::<(), edifact::EdifactError>(())
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct GroupInstance<'r, 's, 'd> {
+    resolution: &'r GroupResolution<'s>,
+    group: &'r SegmentGroupIndexed<'s>,
+    entries: &'s [Entry],
+    segments: &'r [Segment<'d>],
+}
+
+impl<'r, 's, 'd> GroupInstance<'r, 's, 'd> {
+    /// The group's name.
+    #[must_use]
+    pub fn name(&self) -> &'s str {
+        self.group.definition
+    }
+
+    /// The segment that opened the instance; `None` in the root.
+    #[must_use]
+    pub fn trigger(&self) -> Option<&'r Segment<'d>> {
+        self.group.def?;
+        self.segments.get(self.group.total_span.start)
+    }
+
+    /// The segments at place `index`, in message order.
+    pub fn segments(
+        &self,
+        index: usize,
+    ) -> impl Iterator<Item = &'r Segment<'d>> + use<'r, 's, 'd> {
+        let place = match self.entries.get(index) {
+            Some(Entry::Segment(place)) => Some(place),
+            _ => None,
+        };
+        let Self {
+            resolution,
+            group,
+            segments,
+            ..
+        } = *self;
+        place.into_iter().flat_map(move |place| {
+            group
+                .direct_segment_indices()
+                .filter(move |&i| {
+                    resolution.slots[i]
+                        .place
+                        .is_some_and(|p| std::ptr::eq(p, place))
+                })
+                .filter_map(|i| segments.get(i))
+        })
+    }
+
+    /// The instances of the group at place `index`, in message order.
+    pub fn groups(
+        &self,
+        index: usize,
+    ) -> impl Iterator<Item = GroupInstance<'r, 's, 'd>> + use<'r, 's, 'd> {
+        let wanted = match self.entries.get(index) {
+            Some(Entry::Group(group)) => Some(group),
+            _ => None,
+        };
+        let instance = *self;
+        self.group
+            .children
+            .iter()
+            .filter(move |child| match (child.def, wanted) {
+                (Some(def), Some(wanted)) => std::ptr::eq(def, wanted),
+                _ => false,
+            })
+            .map(move |child| GroupInstance {
+                group: child,
+                // The trigger is the first entry of an ordered group.
+                entries: child
+                    .def
+                    .and_then(|def| def.entries().get(1..))
+                    .unwrap_or(&[]),
+                ..instance
+            })
+    }
+
+    fn missing(&self, index: usize) -> EdifactError {
+        let tag = match self.entries.get(index) {
+            Some(Entry::Segment(place)) => place.tag(),
+            Some(Entry::Group(group)) => group.trigger_tag(),
+            None => "",
+        };
+        EdifactError::MissingSegment {
+            tag: tag.to_owned(),
+            expected_position: self.name().to_owned(),
+        }
+    }
+
+    /// The trigger segment as a `T`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever reading the segment gives.
+    pub fn read_trigger<T: EdifactDeserialize>(&self) -> Result<T, EdifactError> {
+        let start = self.group.total_span.start;
+        T::edifact_deserialize(self.segments.get(start..start + 1).unwrap_or(&[]))
+    }
+
+    /// Every segment at place `index` as a `T`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever reading a segment gives.
+    pub fn read_segments<T: EdifactDeserialize>(
+        &self,
+        index: usize,
+    ) -> Result<Vec<T>, EdifactError> {
+        self.segments(index)
+            .map(|s| T::edifact_deserialize(std::slice::from_ref(s)))
+            .collect()
+    }
+
+    /// The first segment at place `index` as a `T`, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Whatever reading the segment gives.
+    pub fn read_segment<T: EdifactDeserialize>(
+        &self,
+        index: usize,
+    ) -> Result<Option<T>, EdifactError> {
+        self.segments(index)
+            .next()
+            .map(|s| T::edifact_deserialize(std::slice::from_ref(s)))
+            .transpose()
+    }
+
+    /// Every instance of the group at place `index` as a `G`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever reading a group gives.
+    pub fn read_groups<G: EdifactGroup>(&self, index: usize) -> Result<Vec<G>, EdifactError> {
+        self.groups(index).map(|g| G::from_instance(&g)).collect()
+    }
+
+    /// The first instance of the group at place `index` as a `G`, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Whatever reading the group gives.
+    pub fn read_group<G: EdifactGroup>(&self, index: usize) -> Result<Option<G>, EdifactError> {
+        self.groups(index)
+            .next()
+            .map(|g| G::from_instance(&g))
+            .transpose()
+    }
+
+    /// `value`, or [`EdifactError::MissingSegment`] naming the segment that
+    /// would fill place `index`.
+    ///
+    /// # Errors
+    ///
+    /// [`EdifactError::MissingSegment`] for `None`.
+    pub fn require<T>(&self, index: usize, value: Option<T>) -> Result<T, EdifactError> {
+        value.ok_or_else(|| self.missing(index))
     }
 }
 
@@ -1603,6 +1871,13 @@ impl Cand<'_> {
         match self {
             Self::Seg(place) => place.matches(segment, tables),
             Self::Group(group) => group.trigger.matches(segment, tables),
+        }
+    }
+
+    fn min(self) -> u32 {
+        match self {
+            Self::Seg(place) => place.min,
+            Self::Group(group) => group.min,
         }
     }
 
@@ -1704,6 +1979,17 @@ struct Node<'g> {
     cursor: usize,
     /// Occurrences per member in this instance.
     counts: SmallVec<[u32; 8]>,
+    /// The segment of each member's latest occurrence, where `counts` is not 0.
+    latest: SmallVec<[usize; 8]>,
+}
+
+/// A member that takes a segment, or would were it not at its `max`.
+#[derive(Debug, Clone, Copy)]
+struct Fit {
+    member: usize,
+    full: bool,
+    /// Taking it leaves an ordered place below its `min` behind.
+    skips: bool,
 }
 
 impl<'g> Node<'g> {
@@ -1736,33 +2022,39 @@ impl<'g> Node<'g> {
             first,
             cursor: 0,
             counts,
+            latest: SmallVec::from_elem(start, members.len()),
         }
     }
 
-    /// Step-1 candidates (module docs, "How a tag is resolved") of this level
-    /// for `segment`: open — the first child
-    /// group whose trigger matches; ordered — the first matching entry from the
-    /// current one on, where an entry at its `max` yields to a later match.
-    fn candidate(&self, segment: &Segment<'_>, tables: &Tables) -> Option<usize> {
-        if !self.ordered {
-            return (0..self.members.len()).find(|&j| {
-                step();
-                matches!(self.members.get(j), Cand::Group(_))
-                    && self.members.get(j).matches(segment, tables)
-            });
-        }
+    /// The member of this level that takes `segment` (module docs, "How a tag
+    /// is resolved"): the first match with room, else the first at its `max`.
+    /// Ordered levels look from the current entry on, open ones at all child
+    /// groups.
+    fn candidate(&self, segment: &Segment<'_>, tables: &Tables) -> Option<Fit> {
+        let from = if self.ordered {
+            self.cursor.max(self.first)
+        } else {
+            0
+        };
         let mut full = None;
-        for j in self.cursor.max(self.first)..self.members.len() {
+        let mut skips = false;
+        for member in from..self.members.len() {
             step();
-            let cand = self.members.get(j);
-            if !cand.matches(segment, tables) {
-                continue;
+            let cand = self.members.get(member);
+            let eligible = self.ordered || matches!(cand, Cand::Group(_));
+            if eligible && cand.matches(segment, tables) {
+                let has_room = cand.max().is_none_or(|max| self.counts[member] < max);
+                let fit = Fit {
+                    member,
+                    full: !has_room,
+                    skips,
+                };
+                if has_room && (!skips || full.is_none()) {
+                    return Some(fit);
+                }
+                full = full.or(Some(fit));
             }
-            if cand.max().is_some_and(|max| self.counts[j] >= max) {
-                full = full.or(Some(j));
-                continue;
-            }
-            return Some(j);
+            skips |= self.ordered && self.counts[member] < cand.min();
         }
         full
     }
@@ -1803,6 +2095,23 @@ struct Overflow<'g> {
     index: usize,
     instance: usize,
     cand: Cand<'g>,
+}
+
+impl Overflow<'_> {
+    fn error(&self, segment: &Segment<'_>) -> EdifactError {
+        match self.cand {
+            Cand::Seg(place) => EdifactError::TooManySegmentOccurrences {
+                tag: segment.tag().to_owned(),
+                max: place.max.unwrap_or(u32::MAX),
+                span: segment.span,
+            },
+            Cand::Group(group) => EdifactError::TooManyGroupOccurrences {
+                group: group.name().to_owned(),
+                max: group.max.unwrap_or(u32::MAX),
+                span: segment.span,
+            },
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1871,13 +2180,20 @@ fn resolve<'g>(
 
     for (i, segment) in segments.iter().enumerate() {
         // Steps 1 and 2: the innermost level's own candidates, then each
-        // enclosing level's reachable places, innermost first.
-        let found = stack.iter().enumerate().rev().find_map(|(depth, &node)| {
+        // enclosing level's reachable places, innermost first. A full place
+        // takes the segment only when no level has room for it.
+        let mut found = None;
+        for (depth, &node) in stack.iter().enumerate().rev() {
             step();
-            nodes[node]
-                .candidate(segment, tables)
-                .map(|j| (depth, node, j))
-        });
+            let Some(fit) = nodes[node].candidate(segment, tables) else {
+                continue;
+            };
+            if !fit.full && (!fit.skips || found.is_none()) {
+                found = Some((depth, node, fit.member));
+                break;
+            }
+            found = found.or(Some((depth, node, fit.member)));
+        }
 
         let slot = if let Some((depth, node, j)) = found {
             // A match further out closes every instance inside it.
@@ -1889,6 +2205,7 @@ fn resolve<'g>(
             let level = &mut nodes[node];
             level.cursor = j;
             level.counts[j] = level.counts[j].saturating_add(1);
+            level.latest[j] = i;
             let count = level.counts[j];
             let cand = level.members.get(j);
             let over = cand.max().is_some_and(|max| count > max);

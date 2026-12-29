@@ -70,8 +70,8 @@ fn exotic_ssa() -> ServiceStringAdvice {
         component_sep: b'|',
         element_sep: b'!',
         decimal_mark: b',',
-        release_char: b'#',
-        repetition_sep: b'*',
+        release_char: Some(b'#'),
+        repetition_sep: Some(b'*'),
         segment_term: b'~',
     }
 }

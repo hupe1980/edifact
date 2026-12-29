@@ -41,6 +41,7 @@ fn run_validation() -> Result<(), edifact::EdifactError> {
                     return Err(edifact::EdifactError::InvalidCodeValue {
                         tag: "BGM".to_owned(),
                         element_index: 0,
+                        component_index: 0,
                         value: "999".to_owned(),
                         code_list: "1001".to_owned(),
                         span: segment.span,

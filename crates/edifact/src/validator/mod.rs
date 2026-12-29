@@ -25,12 +25,16 @@ use std::any::Any;
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// let pack = ProfileRulePack::new("PROFILE-4711")
-///     .with_contextual_rule_fn(|segs, ctx, issues| {
-///         let Some(process_id) = ctx.metadata::<ProcessId>() else { return };
-///         let msg_ref = ctx.message_ref.unwrap_or("<unknown>");
-///     });
+/// ```
+/// use edifact::ProfileRulePack;
+///
+/// struct ProcessId(u32);
+///
+/// let pack = ProfileRulePack::new("PROFILE-4711").with_contextual_rule_fn(|_segments, ctx, _issues| {
+///     let Some(ProcessId(id)) = ctx.metadata::<ProcessId>() else { return };
+///     println!("process {id}, message {:?}", ctx.message_ref);
+/// });
+/// # let _ = pack;
 /// ```
 #[derive(Clone, Copy)]
 pub struct ValidationRuleContext<'a> {
@@ -274,6 +278,20 @@ impl MessagePositions {
         Self { messages }
     }
 
+    /// The index range of each message, `UNH` to `UNT`.
+    pub(crate) fn ranges(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        self.messages.iter().map(|&(start, end)| start..end + 1)
+    }
+
+    /// Each message as a slice of `segments` (the slice these positions are
+    /// of), or all of it when it holds no `UNH`: a message under construction.
+    pub(crate) fn windows<'s, 'd>(&self, segments: &'s [Segment<'d>]) -> Vec<&'s [Segment<'d>]> {
+        if self.messages.is_empty() {
+            return vec![segments];
+        }
+        self.ranges().map(|range| &segments[range]).collect()
+    }
+
     /// The one-based position of `segments[index]` within its message.
     pub(crate) fn position(&self, index: usize) -> Option<usize> {
         let at = self.messages.partition_point(|&(start, _)| start <= index);
@@ -304,14 +322,19 @@ pub(crate) fn report_error(report: &mut ValidationReport, err: EdifactError) {
 }
 
 /// [`report_error`] with the producing layer and, when known, the segment's
-/// one-based message position.
+/// one-based message position. `segment` is the span an error without one of
+/// its own (`E008`, `E021`) gets, so every finding can be placed.
 pub(crate) fn report_error_at(
     report: &mut ValidationReport,
     err: EdifactError,
     layer: ValidationLayer,
     position: Option<usize>,
+    segment: Span,
 ) {
     let mut issue = issue_from_error(err).with_layer(layer);
+    if issue.span.is_none() {
+        issue = issue.with_span(segment);
+    }
     if let Some(position) = position {
         issue = issue.with_segment_position(position);
     }
@@ -348,8 +371,13 @@ impl Validator for EnvelopeValidator {
                     .checked_sub(1)?;
                 (span.end <= segments[at].span.end).then_some(at)
             });
-            if let Some(position) = index.and_then(|i| positions.position(i)) {
-                issue = issue.with_segment_position(position);
+            if let Some(index) = index {
+                if issue.span.is_none() {
+                    issue = issue.with_span(segments[index].span);
+                }
+                if let Some(position) = positions.position(index) {
+                    issue = issue.with_segment_position(position);
+                }
             }
             push_issue(report, issue);
         }
@@ -412,7 +440,7 @@ impl Validator for SyntaxValidator {
         for (index, segment) in segments.iter().enumerate() {
             let position = positions.position(index);
             let report_syntax = |report: &mut ValidationReport, err: EdifactError| {
-                report_error_at(report, err, ValidationLayer::Syntax, position);
+                report_error_at(report, err, ValidationLayer::Syntax, position, segment.span);
             };
             // §7.5: "A segment shall contain at least one data element in
             // addition to the segment tag."  A segment whose only element is
@@ -756,6 +784,7 @@ pub(crate) fn issue_from_error(err: EdifactError) -> ValidationIssue {
         EdifactError::InvalidCodeValue {
             tag,
             element_index,
+            component_index,
             span,
             suggestion,
             ..
@@ -763,6 +792,7 @@ pub(crate) fn issue_from_error(err: EdifactError) -> ValidationIssue {
             issue = issue
                 .with_segment(tag)
                 .with_element_index(element_index)
+                .with_component_index(component_index)
                 .with_span(span);
             if let Some(s) = suggestion {
                 issue = issue.with_suggestion(s);
@@ -1058,6 +1088,7 @@ mod tests {
                     return Err(EdifactError::InvalidCodeValue {
                         tag: "BGM".to_owned(),
                         element_index: 0,
+                        component_index: 0,
                         value: "XXX".to_owned(),
                         code_list: "1001".to_owned(),
                         span: segment.span,

@@ -1,5 +1,5 @@
 error: field `lines`: #[edifact(composite)] cannot be combined with #[edifact(group)]
-  --> tests/ui/fail_group_with_composite.rs:14:15
-   |
-14 |     #[edifact(composite, group)]
-   |               ^^^^^^^^^
+ --> tests/ui/fail_group_with_composite.rs:5:15
+  |
+5 |     #[edifact(composite, group)]
+  |               ^^^^^^^^^

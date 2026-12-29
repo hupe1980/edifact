@@ -69,3 +69,32 @@ def test_malformed_definitions_name_the_element() -> None:
         edifact.ElementDef("1004", max_repeat=0)
     with pytest.raises(ValueError, match="bgm"):
         edifact.Directory("X", {"bgm": [edifact.ElementDef("1004")]})
+
+
+def test_a_code_list_belongs_to_its_position() -> None:
+    def qualified(*codes: str) -> list[edifact.ElementDef]:
+        parts = [edifact.ComponentDef("9000", codes=codes), edifact.ComponentDef("9001")]
+        return [edifact.ElementDef("C900", max_repeat=9, components=parts)]
+
+    directory = edifact.Directory("X", {"AAA": qualified("1"), "BBB": qualified("2")})
+    parsed = edifact.parse(
+        b"UNB+UNOC:4+S+R+20260101:0900+1'UNH+1+X:D:1:UN'AAA+1:x'BBB+2:x'BBB+1:x*2:x*3:x'"
+        b"UNT+5+1'UNZ+1+1'"
+    )
+    issues = list(parsed.validate(directory=directory))
+    assert [(i.code, i.tag, i.segment_position, i.element, i.component) for i in issues] == [
+        ("E014", "BBB", 4, 0, 0),
+        ("E014", "BBB", 4, 0, 0),
+    ]
+    assert all(i.severity == "warning" and i.layer == "structure" for i in issues)
+    assert [i.span is not None and i.span[1] - i.span[0] for i in issues] == [1, 1]
+    assert "'1'" in issues[0].message or '"1"' in issues[0].message
+
+
+def test_an_element_definition_is_checked() -> None:
+    for repeat in (0, 256):
+        with pytest.raises(ValueError, match="max_repeat"):
+            edifact.ElementDef("1", max_repeat=repeat)
+    part = edifact.ComponentDef("2")
+    with pytest.raises(ValueError, match="composite"):
+        edifact.ElementDef("C1", components=[part], codes=["1"])

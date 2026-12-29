@@ -44,9 +44,9 @@ fn every_position_is_read() {
     assert_eq!(h.recipient_password_qualifier.as_deref(), Some("AA"));
     assert_eq!(h.application_ref.as_deref(), Some("APP"));
     assert_eq!(h.processing_priority.as_deref(), Some("A"));
-    assert!(h.ack_requested());
+    assert!(h.acknowledgement_requested);
     assert_eq!(h.communications_agreement_id.as_deref(), Some("AGR"));
-    assert!(h.is_test());
+    assert!(h.test_indicator);
 }
 
 #[test]

@@ -94,7 +94,7 @@ fn repository_fixtures_give_no_finding() {
 }
 
 #[test]
-fn mako_values_give_no_finding() {
+fn values_in_every_supported_format_give_no_finding() {
     let input: &[u8] = b"DTM+137:202612312300?+00:303'\
 DTM+163:202701010000?+01:303'\
 DTM+Z01:201801010500201801020500:719'\

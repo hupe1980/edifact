@@ -1,5 +1,5 @@
 error: field `bgm`: element/component positioning is only valid on segment structs
-  --> tests/ui/fail_message_field_element_position.rs:23:15
+  --> tests/ui/fail_message_field_element_position.rs:12:15
    |
-23 |     #[edifact(element = 0)]
+12 |     #[edifact(element = 0)]
    |               ^^^^^^^

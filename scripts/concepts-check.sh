@@ -6,9 +6,12 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 failed=0
-# Everything published: repository docs, crate sources and the site.
-paths=(README.md CHANGELOG.md crates site/content)
-if leaks=$(grep -rnE '(^|[^A-Za-z0-9_./-]|\.\./)(concepts/|specs/|\.specify/|\.claude/)' "${paths[@]}"); then
+# Everything published: repository docs, crate and Python sources, the site.
+paths=()
+for path in README.md CHANGELOG.md SECURITY.md THREAT_MODEL.md crates python site/content; do
+    [[ -e "$path" ]] && paths+=("$path")
+done
+if leaks=$(grep -rnE --exclude-dir={dist,target,.venv,__pycache__,.pytest_cache,.ruff_cache,.mypy_cache} --binary-files=without-match '(^|[^A-Za-z0-9_./-]|\.\./)(concepts/|specs/|\.specify/|\.claude/)' "${paths[@]}"); then
     printf 'Published files cite unavailable internal paths:\n%s\n' "$leaks" >&2
     failed=1
 else

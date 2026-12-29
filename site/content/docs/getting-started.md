@@ -1,12 +1,13 @@
 +++
 title = "Getting Started"
-description = "Install edifact, parse your first EDIFACT interchange, and choose the feature flags you need."
+description = "Install the edifact crate, parse a first EDIFACT interchange, map it to structs, validate it, and choose feature flags."
 weight = 10
+
+[extra]
+seo_title = "Getting Started: EDIFACT in Rust"
 +++
 
 Requires **Rust 1.88 or later** (edition 2024).
-
----
 
 ## 1. Add the dependency
 
@@ -27,13 +28,12 @@ The default `derive` feature re-exports the `EdifactDeserialize`,
 | `serde` | ❌ no | `Serialize` / `Deserialize` on `ValidationReport`, `ValidationIssue` and the envelope types |
 | `dtm` | ❌ no | `DTM` date/time codec for UNCL 2379 codes, no dependencies ([Dates and times](@/docs/dates-and-times.md)) |
 | `dtm-time` | ❌ no | `dtm` plus conversions to and from the `time` crate |
+| `faults` | ❌ no | Catalogue of faulty test messages, one per error code; for tests |
 
 ```bash
 cargo add edifact --features diagnostics   # enable diagnostics
 cargo add edifact --no-default-features    # core parse + write only
 ```
-
----
 
 ## 2. Parse your first EDIFACT message
 
@@ -65,8 +65,6 @@ fn main() -> Result<(), edifact::EdifactError> {
 `from_bytes` returns an **iterator** of `Result<Segment<'_>, EdifactError>`.
 Each `Segment` borrows its tag and element text from `input`.
 
----
-
 ## 3. Access segment data
 
 ```rust
@@ -91,8 +89,6 @@ fn main() -> Result<(), edifact::EdifactError> {
     Ok(())
 }
 ```
-
----
 
 ## 4. Typed mapping with derive macros
 
@@ -124,8 +120,6 @@ fn main() -> Result<(), edifact::EdifactError> {
 ```
 
 → Full derive reference: [Typed Derive](@/docs/typed-derive.md)
-
----
 
 ## 5. Validate a message
 
@@ -171,8 +165,6 @@ fn main() -> Result<(), edifact::EdifactError> {
 
 → Full validation guide: [Validation](@/docs/validation.md)
 
----
-
 ## 6. Process a reader (large files)
 
 ```rust,no_run
@@ -194,8 +186,6 @@ buffering the file. Every entry point is bounded by default: 64 KiB per
 segment, 16 MiB per message, 256 MiB of input (`E036` beyond).
 
 → Full streaming guide: [Streaming](@/docs/streaming.md)
-
----
 
 ## 7. Next steps
 

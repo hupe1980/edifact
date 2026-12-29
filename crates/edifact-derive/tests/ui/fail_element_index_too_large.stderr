@@ -1,5 +1,5 @@
 error: `element` index 200000 exceeds the code-generation limit of 256
-  --> tests/ui/fail_element_index_too_large.rs:15:25
-   |
-15 |     #[edifact(element = 200000)]
-   |                         ^^^^^^
+ --> tests/ui/fail_element_index_too_large.rs:8:25
+  |
+8 |     #[edifact(element = 200000)]
+  |                         ^^^^^^

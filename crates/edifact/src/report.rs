@@ -236,7 +236,7 @@ impl FindingKind {
     ///
     /// | Code | Kind |
     /// |---|---|
-    /// | `E001` `E002` `E006` `E007` `E019` `E028` `E037` `E046` `E051` | `Syntax` |
+    /// | `E001` `E002` `E006` `E007` `E019` `E028` `E037` `E046` `E051` `E075` | `Syntax` |
     /// | `E003` `E009` `E031` `E038` `E039` `E041` | `Charset` |
     /// | `E004` `E005` `E016` `E054` | `ControlMismatch` |
     /// | `E008` `E015` `E017` `E021` | `Missing` |
@@ -245,7 +245,7 @@ impl FindingKind {
     /// | `E014` | `Code` |
     /// | `E020` `E023` `E036` | `Limit` |
     /// | `E027` `E040` `E045` `E048` `E049` `E050` `E053` `E060` | `Representation` |
-    /// | `E057` | `NotPermitted` |
+    /// | `E057` `E074` | `NotPermitted` |
     /// | `E032` | `Duplicate` |
     /// | `E042` `E043` `E052` `E058` `E061` | `Envelope` |
     /// | `E044` `E055` `E056` `E059` | `Unsupported` |
@@ -270,6 +270,7 @@ impl FindingKind {
             | E::InvalidReleaseSequence { .. }
             | E::UnexpectedDataToken { .. }
             | E::RepetitionSeparatorNotDeclared
+            | E::ReleaseCharacterNotDeclared { .. }
             | E::SegmentWithoutDataElements { .. }
             | E::TrailingSeparator { .. } => Self::Syntax,
             E::InvalidText { .. }
@@ -288,7 +289,7 @@ impl FindingKind {
             | E::ConditionalRequirementNotMet { .. }
             | E::MissingRequiredComponent { .. } => Self::Missing,
             E::InvalidSegmentForMessage { .. } | E::SegmentNotPlaced { .. } => Self::Placement,
-            E::ReservedServiceSegmentTag { .. } => Self::NotPermitted,
+            E::ReservedServiceSegmentTag { .. } | E::NotUsed { .. } => Self::NotPermitted,
             E::InvalidElementCount { .. }
             | E::InvalidComponentCount { .. }
             | E::TooManyRepetitions { .. }
@@ -1177,8 +1178,10 @@ impl ValidationReport {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
-    /// let mut report = ctx.validate(&segments);
+    /// ```
+    /// use edifact::{ValidationIssue, ValidationReport, ValidationSeverity};
+    ///
+    /// # let mut report = ValidationReport::default();
     /// let advisory = ValidationReport::from_issues(
     ///     vec![],
     ///     vec![ValidationIssue::new(ValidationSeverity::Warning, "profile layer skipped")
@@ -1186,6 +1189,7 @@ impl ValidationReport {
     ///     vec![],
     /// );
     /// report.merge(advisory);
+    /// assert_eq!(report.warnings().len(), 1);
     /// ```
     pub fn from_issues(
         errors: Vec<ValidationIssue>,
@@ -2147,6 +2151,7 @@ mod tests {
                 E::InvalidCodeValue {
                     tag: tag(),
                     element_index: 0,
+                    component_index: 0,
                     value: "999".into(),
                     code_list: "6063".into(),
                     span,

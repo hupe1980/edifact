@@ -39,7 +39,7 @@ fn main() -> Result<(), EdifactError> {
     // DE 0031 asked for an acknowledgement, so one is owed.
     println!(
         "acknowledgement requested: {}",
-        validated.interchange.ack_requested()
+        validated.interchange.header.acknowledgement_requested
     );
 
     // The receipt, sent immediately — action code 8, nothing checked yet.

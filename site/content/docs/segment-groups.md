@@ -1,7 +1,10 @@
 +++
 title = "Segment Groups"
-description = "GroupDef schemas, the indexed group tree, ordered groups with discriminators, GroupSchema placements and findings, and group-scoped validation."
+description = "Resolve EDIFACT segment groups (SG1, SG2, …) into a tree: ordered groups, discriminators, occurrence counts and group-scoped rules."
 weight = 75
+
+[extra]
+seo_title = "EDIFACT segment groups in Rust"
 +++
 
 A segment group (`SG5`, `SG12`, …) is a run of segments opened by a trigger
@@ -15,8 +18,6 @@ slice, places every segment, and lets profile rules run once per occurrence.
 | `group_segments_indexed` | Builds a `SegmentGroupIndexed` tree of index ranges (no clones) |
 | `GroupSchema` | A checked schema; `resolve` returns a `GroupResolution` with placements and findings |
 | `PlacementValidator` | Runs a `GroupSchema` inside a `ValidationContext` |
-
----
 
 ## Group-aware validation
 
@@ -104,7 +105,7 @@ in guide order: trigger, then member places and child groups. Each
 
 | Option | Meaning |
 |---|---|
-| `min` / `max` | Occurrences per parent instance (default 0 / unbounded) |
+| `min` / `max` | Occurrences per parent instance (default 0 / unbounded). For a group, set them on the group, not on its trigger |
 | `id` | E.g. the MIG segment number; returned with placements and findings |
 | `Discriminator::one_of(element, component, codes)` | Matches only one of the codes; an absent value does not match |
 | `.optional()` | An absent value does not rule the place out |
@@ -300,6 +301,41 @@ assert_eq!(parties, ["Z09", "VY"]);
 # Ok::<(), edifact::EdifactError>(())
 ```
 
+### Reading a message by its schema
+
+`GroupResolution::root` gives the message as a `GroupInstance`, read by the
+index of an entry in the schema (in a group, of a member after the trigger):
+
+```rust
+use edifact::group::{Entry, GroupDef, GroupSchema, SegmentPlace};
+
+let line = GroupDef::builder("SG25", SegmentPlace::new("LIN"))
+    .segment(SegmentPlace::new("QTY"))
+    .build()?;
+let schema = GroupSchema::ordered(
+    "ORDERS",
+    [Entry::Segment(SegmentPlace::new("BGM")), Entry::Group(line)],
+)?;
+
+let body: Vec<_> = edifact::from_bytes(b"BGM+220'LIN+1'QTY+21:5'QTY+12:4'LIN+2'")
+    .collect::<Result<_, _>>()?;
+let resolution = schema.resolve(&body);
+
+let mut lines = Vec::new();
+for line in resolution.root(&body).groups(1) {
+    let number = line.trigger().and_then(|lin| lin.element_str(0));
+    lines.push((number, line.segments(0).count()));
+}
+assert_eq!(lines, [(Some("1"), 2), (Some("2"), 0)]);
+# Ok::<(), edifact::EdifactError>(())
+```
+
+For typed values, `SegmentPlace::of::<T>()` is the place of the segments a
+[derived struct](@/docs/typed-derive.md) describes, and `read_trigger`,
+`read_segments` and `read_groups` return them. A struct with
+`#[edifact(group = "SG25")]` does the same without a schema of
+your own: [Typed Derive — Segment groups](@/docs/typed-derive.md#segment-groups).
+
 ### What a group actually spans
 
 In an open group, a tag that triggers nothing belongs to whichever group is
@@ -307,8 +343,6 @@ open. Nothing closes the last group at `UNT`, so the trailer lands inside it.
 `MessageWindow::segments` includes `UNH` and `UNT`; pass
 `MessageWindow::body()` (the segments between them) when group boundaries
 matter.
-
----
 
 ## Next steps
 

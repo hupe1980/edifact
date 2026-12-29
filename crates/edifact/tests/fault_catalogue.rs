@@ -158,6 +158,11 @@ const WITHOUT_CASE: &[(&str, &str)] = &[
     ("E071", "not a fault of the input: a group schema"),
     ("E072", "not a fault of the input: a poisoned writer"),
     ("E073", "not a fault of the input: CONTRL input"),
+    ("E074", "needs caller data: a guide"),
+    (
+        "E075",
+        "not a fault of the input: a writer without a release character",
+    ),
 ];
 
 /// The stable codes the public error reference lists.

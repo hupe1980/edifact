@@ -1,13 +1,14 @@
 +++
 title = "Parsing"
-description = "Zero-copy slice parsing, streaming readers, byte spans, UNA handling, and the ReaderConfig budgets that guard against oversized input."
+description = "Parse EDIFACT from byte slices or readers: zero-copy segments, byte spans, UNA handling, envelope checks and limits for untrusted input."
 weight = 30
+
+[extra]
+seo_title = "Parse EDIFACT in Rust: slices, readers, limits"
 +++
 
 Entry points for reading EDIFACT — byte slices, readers, custom delimiters,
 envelope helpers, and the interchange header.
-
----
 
 ## Entry points overview
 
@@ -28,8 +29,6 @@ returns the whole `Result<Vec<OwnedSegment>, _>`.
 [Core Concepts](@/docs/core-concepts.md#one-segment-type-borrowed-or-owned).
 Both paths return the same `Result` for every input, however a reader chunks
 it, with absolute error offsets.
-
----
 
 ## Zero-copy byte-slice parsing
 
@@ -53,8 +52,6 @@ Tag and component values **borrow from `input`**; `Cow::Owned` appears only
 where a release escape was resolved. Each segment allocates its element vector
 once; up to four components per element sit inline
 ([Performance](@/docs/performance.md#allocation-per-segment)).
-
----
 
 ## Accessing segment data
 
@@ -106,8 +103,6 @@ assert_eq!(val, "4000001");
 # Ok::<(), edifact::EdifactError>(())
 ```
 
----
-
 ## Byte spans
 
 Every `Segment`, `Element` and component carries a `Span { start, end }` into
@@ -132,7 +127,11 @@ if let Some(span) = elem.component_span(0) {
 
 Spans are absolute on both paths; the `diagnostics` feature renders them.
 
----
+## Errors end the input
+
+The first error is the last item of every iterator: what follows a fault is not
+known to be a segment. To read past faults, use
+[`recover_interchange`](@/docs/contrl.md).
 
 ## UNA handling
 
@@ -142,6 +141,8 @@ whitespace):
 - **Present**: its six service characters apply.
 - **Absent**: defaults `:` `+` `.` `?` `'`; repetition separator `*` only when
   `UNB` S001 declares syntax version 4.
+- **A space** as repetition separator or release character: the interchange has
+  none. The byte is then ordinary text.
 - **Malformed**: `InvalidUna`.
 - **After the first segment**: a `UNA` opens a second interchange (ISO 9735-2
   §5), so parsing fails with `DataAfterInterchangeTrailer` (`E058`). Envelope
@@ -169,8 +170,6 @@ let two = b"UNB+UNOC:3+S+R+260101:0900+1'UNZ+0+1'UNA:+.? 'UNB+UNOC:3+S+R+260101:
 let err = from_bytes(two).collect::<Result<Vec<_>, _>>().unwrap_err();
 assert_eq!(err.stable_code(), "E058");
 ```
-
----
 
 ## Reader-based parsing
 
@@ -202,8 +201,6 @@ let segments: Vec<_> = from_reader(f).collect::<Result<Vec<_>, _>>()?;
 
 `from_reader` wraps its argument in a `BufReader`; pass an existing `BufRead`
 to `from_bufread` instead.
-
----
 
 ## DoS hardening with `ReaderConfig`
 
@@ -274,8 +271,6 @@ Input ending exactly at a limit finishes normally. Segments before the
 violation are still yielded. A segment that would end past `max_input_bytes`
 is never yielded.
 
----
-
 ## Parsing a fragment: `service_string_advice`
 
 A **fragment** — a message lifted out of its interchange — has no `UNA` and no
@@ -296,8 +291,6 @@ assert_eq!(segments[0].element_str(1), Some("PO-4711"));
 
 An explicit advice outranks a `UNA` in the input — useful when a partner's
 header disagrees with its data. A malformed `UNA` is still an error.
-
----
 
 ## Finding segments
 
@@ -327,8 +320,6 @@ for segs in [&borrowed[..], &owned[..]] {
 # Ok::<(), edifact::EdifactError>(())
 ```
 
----
-
 ## Error handling
 
 All parse errors carry stable codes and byte offsets:
@@ -346,8 +337,6 @@ assert!(matches!(err, EdifactError::UnexpectedEof { offset: 14 }));
 A segment without terminator is a **truncation** (`E001`), so a file cut off
 mid-transfer never parses as complete. All variants and codes:
 [Error Reference](@/docs/error-reference.md).
-
----
 
 ## Strict vs. lenient envelope validation
 
@@ -385,8 +374,6 @@ assert!(result.errors.len() >= 2); // both problems reported
 version, a missing party, S004 or control reference); the reasons are in
 `errors`.
 
----
-
 ## Reading the interchange header first
 
 `InterchangeHeader::read_from` reads the optional `UNA` and the `UNB`, nothing
@@ -402,7 +389,7 @@ let (header, rest) = InterchangeHeader::read_from(raw, &ReaderConfig::default())
 assert_eq!(header.sender.id, "SENDER");
 assert_eq!(header.sender.qualifier.as_deref(), Some("14"));
 assert_eq!(header.syntax_version, SyntaxVersion::V3);
-assert!(header.ack_requested());
+assert!(header.acknowledgement_requested);
 // Versions 1–3 transfer no century; state it.
 assert_eq!(header.prepared.year(), Year::TwoDigit(26));
 assert_eq!(header.prepared.with_century(20)?.year(), Year::Full(2026));
@@ -414,13 +401,11 @@ assert_eq!(segments.len(), 5);
 
 It consumes at most 4 096 (prologue) + 9 (`UNA`) + `max_segment_bytes` bytes;
 no terminator within that is `E036`. Values are decoded with the repertoire S001
-names. Nothing is defaulted: a missing S001 is `E008`, syntax `X` `E059`, an
-invalid S004 `E060`, DE 0031/0035 other than `1` `E014`.
+names. Nothing is defaulted: a missing S001 is `E008`, an unknown syntax
+version `E059`, an invalid S004 `E060`, DE 0031/0035 other than `1` `E014`.
 `InterchangeHeader::read(&[u8])` does the same on a slice,
 `InterchangeHeader::parse(&segment)` on a parsed `UNB`, and
 `validate_envelope(..)?.interchange.header` is the same value.
-
----
 
 ## Next steps
 

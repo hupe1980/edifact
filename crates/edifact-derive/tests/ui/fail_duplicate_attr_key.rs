@@ -1,17 +1,11 @@
-#[path = "support.rs"]
-mod support;
-
-pub use support::edifact::{EdifactError, EdifactEvent, EdifactSerialize, EventEmitter};
-
-extern crate self as edifact;
-
-use edifact_derive::EdifactSerialize as DeriveEdifactSerialize;
+use edifact::EdifactSerialize;
 
 // A repeated key silently took the last value; it must be an error.
-#[derive(DeriveEdifactSerialize)]
+#[derive(EdifactSerialize)]
 #[edifact(segment = "BGM", segment = "RFF")]
 struct Bad {
     #[edifact(element = 0)]
-    value: String}
+    value: String,
+}
 
 fn main() {}

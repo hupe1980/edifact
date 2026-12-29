@@ -228,7 +228,7 @@ p, ul, ol, table, pre, details, blockquote { margin: 0 0 1.1rem; }
 
 @media (max-width: 60rem) {
   .docs-layout { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
-  .docs-sidebar { position: static; border-right: 0; border-bottom: 1px solid var(--border); padding-bottom: 1rem; }
+  .docs-layout .docs-sidebar { position: static; order: 1; max-height: none; border-right: 0; border-top: 1px solid var(--border); padding-top: 1rem; }
 }
 
 .docs-sidebar {
@@ -260,8 +260,8 @@ p, ul, ol, table, pre, details, blockquote { margin: 0 0 1.1rem; }
   border: 1px solid var(--border); border-radius: var(--radius);
   background: var(--bg-soft); padding: .85rem 1.15rem; font-size: .93rem;
   summary { cursor: pointer; font-weight: 600; }
-  ol { margin: .6rem 0 0; padding-left: 1.2rem; }
-  ol ol { padding-left: 1rem; }
+  ol { margin: .6rem 0 0; padding-left: 0; list-style: none; }
+  ol ol { margin-top: 0; padding-left: 1rem; }
   a { color: var(--fg-muted); text-decoration: none; }
   a:hover { color: var(--accent); text-decoration: underline; }
 }
@@ -324,9 +324,9 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 2.5rem 0; }
 
 img { max-width: 100%; height: auto; }
 
-// Heading anchors emitted by Zola's `insert_anchor_links`.
+// `insert_anchor_links = "heading"` makes the heading text itself the link.
 .zola-anchor {
-  text-decoration: none; color: var(--fg-muted);
-  padding-left: .4rem; opacity: 0;
+  color: inherit; text-decoration: none;
+  &::after { content: " #"; color: var(--fg-muted); opacity: 0; }
+  &:hover::after, &:focus::after { opacity: 1; }
 }
-h2:hover .zola-anchor, h3:hover .zola-anchor, .zola-anchor:focus { opacity: 1; }

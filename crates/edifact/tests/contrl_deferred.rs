@@ -67,7 +67,7 @@ fn invalid_input(result: Result<impl std::fmt::Debug, EdifactError>) -> EdifactE
     }
 }
 
-// ── US2: faults found by another checker ─────────────────────────────────────
+// ── faults found by another checker ─────────────────────────────────────
 
 #[test]
 fn hand_built_subject_gives_the_bdew_per_message_report() {
@@ -180,7 +180,7 @@ fn a_grouped_subject_reports_through_ucf() {
     );
 }
 
-// ── US4: receipt from the address ─────────────────────────────────────────────
+// ── receipt from the address ─────────────────────────────────────────────
 
 #[test]
 fn a_receipt_needs_only_the_header() {
@@ -193,7 +193,7 @@ fn a_receipt_needs_only_the_header() {
     );
 }
 
-// ── US3: wrong input fails at construction ───────────────────────────────────
+// ── wrong input fails at construction ───────────────────────────────────
 
 #[test]
 fn locations_refuse_what_breaks_their_invariants() {
@@ -330,19 +330,19 @@ fn assembly_is_linear_in_messages_and_locations() {
         assert_eq!(contrl.segments().len(), 2 * n + 3);
         start.elapsed()
     }
-    let best = |n| (0..3).map(|_| build(n)).min().expect("three runs");
-    let (small, large) = (best(2_000), best(64_000));
-    // ×32 input: linear (with n log n sorting) stays far below ×200;
-    // quadratic would be ×1024.
+    // The same number of messages in 32 small replies and in one large one, so
+    // a busy machine slows both alike. Linear: about 1; quadratic: about 32.
+    let small: std::time::Duration = (0..32).map(|_| build(2_000)).sum();
+    let large = build(64_000);
     assert!(
-        large < small * 200,
-        "64k took {large:?}, 2k took {small:?}: not linear"
+        large < small * 8,
+        "64k took {large:?}, 32 x 2k took {small:?}: not linear"
     );
 }
 
-// ── US1 and serde: stored, then rendered after a restart ─────────────────────
+// ── stored, then rendered after a restart ─────────────────────
 
-// ── 0.22: syntax 3 codes, dependency notes, the reply's own reference ────────
+// ── syntax 3 codes, dependency notes, the reply's own reference ────────
 
 fn bdew_report(fault: ContrlLocation) -> String {
     let subject = ContrlSubject::new(address())

@@ -5,18 +5,21 @@
 //! index; strings are made when Python asks for them.
 
 use std::borrow::Cow;
+use std::hash::{Hash, Hasher};
 use std::io::Read;
+use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use edifact::{EdifactError, OwnedSegment, ReaderConfig, Segment, ServiceStringAdvice};
-use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyTypeError};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::pybacked::{PyBackedBytes, PyBackedStr};
 use pyo3::types::{PyByteArray, PyBytes, PyDict, PyList, PyMemoryView, PyString, PyTuple};
 use self_cell::self_cell;
 
-use crate::{Family, Limits, config, to_py};
+use crate::decode::{Decoder, DecodingReader};
+use crate::{Exclusive, Family, Limits, config, to_py};
 
 /// The bytes a parse reads: Python's own buffer when it is immutable, a copy
 /// otherwise.
@@ -151,7 +154,8 @@ pub(crate) fn owner_of(
     )))
 }
 
-/// Parse `owner`, decoding it to UTF-8 first when `decode` is set.
+/// Parse `owner`, decoding it to UTF-8 first when `decode` is set. A `str` is
+/// text already.
 pub(crate) fn parse_bytes(
     py: Python<'_>,
     owner: Owner,
@@ -159,11 +163,11 @@ pub(crate) fn parse_bytes(
     decode: bool,
 ) -> PyResult<Arc<Parsed>> {
     let result = py.detach(|| {
-        let owner = if decode {
-            match edifact::decode_interchange(owner.bytes()) {
+        let owner = if decode && !matches!(owner, Owner::Str(_)) {
+            match decode_whole(owner.bytes(), config) {
                 Ok(Cow::Borrowed(_)) => owner,
                 Ok(Cow::Owned(decoded)) => Owner::Owned(decoded),
-                Err(error) => return Err(Box::new((owner, error))),
+                Err(failed) => return Err(failed),
             }
         } else {
             owner
@@ -172,13 +176,54 @@ pub(crate) fn parse_bytes(
     });
     match result {
         Ok(parsed) => Ok(Arc::new(parsed)),
-        Err(failed) => Err(to_py(Family::Parse, &failed.1, Some(failed.0.bytes()))),
+        Err(failed) => {
+            let error = to_py(Family::Parse, &failed.1, Some(failed.0.bytes()));
+            if let Some(hint) = path_hint(&failed.0) {
+                error.value(py).call_method1("add_note", (hint,))?;
+            }
+            Err(error)
+        }
     }
 }
 
-/// Parse a whole interchange held in memory.
+/// `input` decoded, or the first fault `FeedParser` meets in it: a limit or
+/// syntax fault may come before the byte that does not decode.
+fn decode_whole(
+    input: &[u8],
+    config: ReaderConfig,
+) -> Result<Cow<'_, [u8]>, Box<(Owner, EdifactError)>> {
+    let mut decoder = Decoder::new(true);
+    let (text, mut error) = decoder.push(input);
+    let mut text = text;
+    if error.is_none() && decoder.held() > 0 {
+        (text, error) = decoder.finish();
+    }
+    let Some(error) = error else {
+        return Ok(text);
+    };
+    let mut parser = edifact::FeedParser::with_config(config);
+    match parser.feed(&text).find_map(Result::err) {
+        Some(earlier) => Err(Box::new((Owner::Owned(text.into_owned()), earlier))),
+        None => Err(Box::new((Owner::Owned(input.to_vec()), error))),
+    }
+}
+
+/// A note for text that looks like a file name: `parse` reads a `str` as text.
+pub(crate) fn path_hint(owner: &Owner) -> Option<String> {
+    let Owner::Str(text) = owner else { return None };
+    let name = text.len() < 1024 && !text.is_empty() && !text.contains(['+', '\'', '\n']);
+    name.then(|| {
+        format!(
+            "a str is read as EDIFACT text; to read a file, pass pathlib.Path({:?})",
+            crate::escape(text)
+        )
+    })
+}
+
+/// Parse a whole interchange held in memory. Bytes are decoded from the
+/// encoding the `UNB` declares unless `decode` is false.
 #[pyfunction]
-#[pyo3(signature = (data, *, limits=None, decode=false))]
+#[pyo3(signature = (data, *, limits=None, decode=true))]
 fn parse(
     py: Python<'_>,
     data: &Bound<'_, PyAny>,
@@ -245,6 +290,71 @@ impl SegRef {
     }
 }
 
+/// The text of one occurrence's components.
+fn texts<'s>(parts: &'s [(Cow<'_, str>, edifact::Span)]) -> impl Iterator<Item = &'s str> {
+    parts.iter().map(|(text, _)| text.as_ref())
+}
+
+/// What makes two segments equal: tag and values, not where they stood.
+struct Content<'s, 'a>(&'s Segment<'a>);
+
+impl<'b> PartialEq<Content<'_, 'b>> for Content<'_, '_> {
+    fn eq(&self, other: &Content<'_, 'b>) -> bool {
+        let (a, b) = (self.0, other.0);
+        a.tag() == b.tag()
+            && a.elements.len() == b.elements.len()
+            && a.elements.iter().zip(&b.elements).all(|(a, b)| {
+                a.repeat_count() == b.repeat_count()
+                    && a.repetitions()
+                        .zip(b.repetitions())
+                        .all(|(a, b)| texts(a).eq(texts(b)))
+            })
+    }
+}
+
+impl Hash for Content<'_, '_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.tag().hash(state);
+        for element in &self.0.elements {
+            for parts in element.repetitions() {
+                parts.len().hash(state);
+                texts(parts).for_each(|text| text.hash(state));
+            }
+        }
+    }
+}
+
+/// The segments of `a` and `b`, equal one by one.
+fn same_segments(a: &[Segment<'_>], b: &[Segment<'_>]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| Content(a) == Content(b))
+}
+
+fn hash_segments(segments: &[Segment<'_>]) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    segments.iter().for_each(|s| Content(s).hash(&mut hasher));
+    hasher.finish()
+}
+
+/// Rebuild a segment view from its pickled parts.
+#[pyfunction]
+fn _segment(tag: String, elements: Vec<Vec<Vec<String>>>, span: (usize, usize)) -> SegmentView {
+    let elements = elements
+        .into_iter()
+        .map(|repetitions| {
+            let mut repetitions = repetitions.into_iter();
+            let first = repetitions.next().unwrap_or_default();
+            repetitions.fold(edifact::Element::of(&first), |element, parts| {
+                element.and_repeat(&parts)
+            })
+        })
+        .collect();
+    let mut segment = Segment::new(tag, elements);
+    segment.span = edifact::Span::new(span.0, span.1);
+    SegmentView {
+        at: SegRef::Owned(Arc::new(vec![segment]), 0),
+    }
+}
+
 /// `index` as a position in a sequence of `len`, Python style.
 fn position(index: isize, len: usize) -> Option<usize> {
     if index < 0 {
@@ -305,7 +415,7 @@ impl SegmentView {
         Ok(position(index, len).map(|element| ElementView {
             at: self.at.clone(),
             element,
-            repetition: 0,
+            repetition: None,
         }))
     }
 
@@ -341,7 +451,7 @@ impl SegmentView {
             .map(|element| ElementView {
                 at: slf.at.clone(),
                 element,
-                repetition: 0,
+                repetition: None,
             })
             .collect::<Vec<_>>();
         Ok(PyList::new(py, items)?.call_method0("__iter__")?.unbind())
@@ -358,6 +468,41 @@ impl SegmentView {
             format!("<Segment {text}>")
         })
     }
+
+    /// Equal tag and values; the position in the input does not count.
+    fn __eq__(&self, other: &Self) -> PyResult<bool> {
+        self.at
+            .with(|a| other.at.with(|b| Content(a) == Content(b)))?
+    }
+
+    fn __hash__(&self) -> PyResult<u64> {
+        self.at.with(|segment| crate::hash_of(&Content(segment)))
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn __reduce__<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<(
+        Bound<'py, PyAny>,
+        (String, Vec<Vec<Vec<String>>>, (usize, usize)),
+    )> {
+        let rebuild = py.import("edifact._native")?.getattr("_segment")?;
+        let parts = self.at.with(|segment| {
+            let elements = segment
+                .elements
+                .iter()
+                .map(|element| {
+                    element
+                        .repetitions()
+                        .map(|parts| texts(parts).map(str::to_owned).collect())
+                        .collect()
+                })
+                .collect();
+            (segment.tag().to_owned(), elements, span_tuple(segment.span))
+        })?;
+        Ok((rebuild, parts))
+    }
 }
 
 /// One data element: its components, and its repetitions when it repeats.
@@ -365,16 +510,42 @@ impl SegmentView {
 pub(crate) struct ElementView {
     at: SegRef,
     element: usize,
-    repetition: usize,
+    /// One occurrence of a repeating element; `None` is the whole element,
+    /// read through its first.
+    repetition: Option<usize>,
 }
 
 impl ElementView {
+    fn view(&self, repetition: Option<usize>) -> Self {
+        Self {
+            at: self.at.clone(),
+            element: self.element,
+            repetition,
+        }
+    }
+
+    /// The components of every occurrence this view stands for.
+    fn content(&self) -> PyResult<Vec<Vec<String>>> {
+        if self.repetition.is_some() {
+            return Ok(vec![self.components_of()?]);
+        }
+        self.at.with(|segment| {
+            segment
+                .elements
+                .get(self.element)
+                .into_iter()
+                .flat_map(edifact::Element::repetitions)
+                .map(|parts| texts(parts).map(str::to_owned).collect())
+                .collect()
+        })
+    }
+
     fn components_of(&self) -> PyResult<Vec<String>> {
         self.at.with(|segment| {
             segment
                 .elements
                 .get(self.element)
-                .and_then(|element| element.repetition(self.repetition))
+                .and_then(|element| element.repetition(self.repetition.unwrap_or(0)))
                 .map(|parts| parts.iter().map(|(text, _)| text.to_string()).collect())
                 .unwrap_or_default()
         })
@@ -397,6 +568,9 @@ impl ElementView {
     /// Every occurrence, the first included; one entry when not repeated.
     #[getter]
     fn repetitions(&self) -> PyResult<Vec<ElementView>> {
+        if self.repetition.is_some() {
+            return Ok(vec![self.view(self.repetition)]);
+        }
         let count = self.at.with(|segment| {
             segment
                 .elements
@@ -404,11 +578,7 @@ impl ElementView {
                 .map_or(0, edifact::Element::repeat_count)
         })?;
         Ok((0..count)
-            .map(|repetition| ElementView {
-                at: self.at.clone(),
-                element: self.element,
-                repetition,
-            })
+            .map(|repetition| self.view(Some(repetition)))
             .collect())
     }
 
@@ -427,24 +597,68 @@ impl ElementView {
             crate::escape(&self.components_of()?.join(":"))
         ))
     }
+
+    /// Equal components in every occurrence.
+    fn __eq__(&self, other: &Self) -> PyResult<bool> {
+        Ok(self.content()? == other.content()?)
+    }
+
+    fn __hash__(&self) -> PyResult<u64> {
+        Ok(crate::hash_of(&self.content()?))
+    }
 }
 
-/// The segments of one `UNH`…`UNT` message.
-#[pyclass(module = "edifact", frozen)]
+/// Consecutive segments, by where the first one lives.
+#[derive(Clone)]
+enum Window {
+    Doc(Arc<Parsed>, Range<usize>),
+    Owned(Arc<Vec<OwnedSegment>>),
+}
+
+/// The segments of one message, from its `UNH` to its `UNT`.
+#[pyclass(module = "edifact", frozen, from_py_object)]
+#[derive(Clone)]
 pub(crate) struct Message {
-    segments: Vec<SegRef>,
+    window: Window,
 }
 
 impl Message {
+    /// `f` over the message's segments.
+    pub(crate) fn with_slice<R>(
+        &self,
+        f: impl for<'s, 'a> FnOnce(&'s [Segment<'a>]) -> R,
+    ) -> PyResult<R> {
+        match &self.window {
+            Window::Doc(doc, range) => {
+                doc.with_segments(|segments| segments.get(range.clone()).map(f))
+            }
+            Window::Owned(segments) => Some(f(segments)),
+        }
+        .ok_or_else(|| PyRuntimeError::new_err("message range out of range"))
+    }
+
+    fn len(&self) -> usize {
+        match &self.window {
+            Window::Doc(_, range) => range.len(),
+            Window::Owned(segments) => segments.len(),
+        }
+    }
+
+    fn view(&self, i: usize) -> SegmentView {
+        SegmentView {
+            at: match &self.window {
+                Window::Doc(doc, range) => SegRef::Doc(doc.clone(), range.start + i),
+                Window::Owned(segments) => SegRef::Owned(segments.clone(), i),
+            },
+        }
+    }
+
     /// `f` over `UNH`, or `R::default()` for an empty message.
     fn with_unh<R: Default>(
         &self,
         f: impl for<'s, 'a> FnOnce(&'s Segment<'a>) -> R,
     ) -> PyResult<R> {
-        match self.segments.first() {
-            Some(at) => at.with(f),
-            None => Ok(R::default()),
-        }
+        self.with_slice(|segments| segments.first().map(f).unwrap_or_default())
     }
 }
 
@@ -466,34 +680,69 @@ impl Message {
         })
     }
 
+    /// The message ends with its `UNT`; one cut short ends where the next
+    /// message, the trailer or the input does.
+    #[getter]
+    fn complete(&self) -> PyResult<bool> {
+        self.with_slice(|segments| segments.last().is_some_and(|last| last.tag() == "UNT"))
+    }
+
     #[getter]
     fn span(&self) -> PyResult<(usize, usize)> {
-        let start = match self.segments.first() {
-            Some(at) => at.with(|segment| segment.span.start)?,
-            None => 0,
-        };
-        let end = match self.segments.last() {
-            Some(at) => at.with(|segment| segment.span.end)?,
-            None => 0,
-        };
-        Ok((start, end))
+        self.with_slice(|segments| {
+            (
+                segments.first().map_or(0, |segment| segment.span.start),
+                segments.last().map_or(0, |segment| segment.span.end),
+            )
+        })
     }
 
     fn __len__(&self) -> usize {
-        self.segments.len()
+        self.len()
+    }
+
+    /// Position of the first segment equal to `value`.
+    #[pyo3(signature = (value, start=0, stop=None))]
+    fn index(
+        &self,
+        value: &Bound<'_, PyAny>,
+        start: isize,
+        stop: Option<isize>,
+    ) -> PyResult<usize> {
+        let Ok(value) = value.cast::<SegmentView>() else {
+            return Err(crate::not_found("sequence"));
+        };
+        let value = value.get();
+        value
+            .at
+            .with(|value| self.with_slice(|segments| position_of(segments, value, start, stop)))??
+            .ok_or_else(|| crate::not_found("sequence"))
+    }
+
+    /// How many segments equal `value`.
+    fn count(&self, value: &Bound<'_, PyAny>) -> PyResult<usize> {
+        let Ok(value) = value.cast::<SegmentView>() else {
+            return Ok(0);
+        };
+        let value = value.get();
+        value
+            .at
+            .with(|value| self.with_slice(|segments| occurrences(segments, value)))?
+    }
+
+    fn __eq__(&self, other: &Self) -> PyResult<bool> {
+        self.with_slice(|a| other.with_slice(|b| same_segments(a, b)))?
+    }
+
+    fn __hash__(&self) -> PyResult<u64> {
+        self.with_slice(hash_segments)
     }
 
     fn __getitem__(&self, py: Python<'_>, key: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-        let view = |i: usize| {
-            self.segments
-                .get(i)
-                .map(|at| SegmentView { at: at.clone() })
-                .ok_or_else(|| PyIndexError::new_err("message index out of range"))
-        };
-        match crate::index(key, self.segments.len(), "message")? {
-            crate::Index::One(i) => Ok(Py::new(py, view(i)?)?.into_any()),
+        match crate::index(key, self.len(), "message")? {
+            crate::Index::One(i) => Ok(Py::new(py, self.view(i))?.into_any()),
             crate::Index::Many(picked) => {
-                let views = picked.into_iter().map(view).collect::<PyResult<Vec<_>>>()?;
+                let views = picked.into_iter().map(|i| self.view(i));
                 Ok(PyList::new(py, views)?.into_any().unbind())
             }
         }
@@ -504,26 +753,50 @@ impl Message {
             "<Message {} {} ({} segments)>",
             crate::escape(&self.reference()?),
             crate::escape(&self.r#type()?),
-            self.segments.len()
+            self.len()
         ))
     }
 }
 
-/// The `UNH`…`UNT` windows of `doc`, by segment index.
-fn message_ranges(segments: &[Segment<'_>]) -> Vec<(usize, usize)> {
+/// The first segment equal to `value` within `start..stop`.
+fn position_of(
+    segments: &[Segment<'_>],
+    value: &Segment<'_>,
+    start: isize,
+    stop: Option<isize>,
+) -> Option<usize> {
+    crate::find(segments.len(), start, stop, |i| {
+        segments
+            .get(i)
+            .is_some_and(|segment| Content(segment) == Content(value))
+    })
+}
+
+fn occurrences(segments: &[Segment<'_>], value: &Segment<'_>) -> usize {
+    segments
+        .iter()
+        .filter(|segment| Content(segment) == Content(value))
+        .count()
+}
+
+/// The messages of `segments`: from each `UNH` through its `UNT`, or to the
+/// next envelope segment when there is none.
+fn message_ranges(segments: &[Segment<'_>]) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     let mut open = None;
     for (index, segment) in segments.iter().enumerate() {
         match segment.tag() {
-            "UNH" => open = Some(index),
-            "UNT" => {
-                if let Some(start) = open.take() {
-                    ranges.push((start, index + 1));
+            "UNH" | "UNG" | "UNE" | "UNZ" => {
+                ranges.extend(open.take().map(|start| start..index));
+                if segment.tag() == "UNH" {
+                    open = Some(index);
                 }
             }
+            "UNT" => ranges.extend(open.take().map(|start| start..index + 1)),
             _ => {}
         }
     }
+    ranges.extend(open.map(|start| start..segments.len()));
     ranges
 }
 
@@ -566,16 +839,14 @@ impl Interchange {
             .map_err(|error| to_py(Family::Envelope, &error, Some(self.doc.input())))
     }
 
-    /// Every `UNH`…`UNT` message, in order.
+    /// Every message, in order; one without its `UNT` is not `complete`.
     #[getter]
     fn messages(&self) -> Vec<Message> {
         self.doc
             .with_segments(message_ranges)
             .into_iter()
-            .map(|(start, end)| Message {
-                segments: (start..end)
-                    .map(|i| SegRef::Doc(self.doc.clone(), i))
-                    .collect(),
+            .map(|range| Message {
+                window: Window::Doc(self.doc.clone(), range),
             })
             .collect()
     }
@@ -583,28 +854,62 @@ impl Interchange {
     /// The six service characters in effect, in `UNA` order.
     #[getter]
     fn service_chars(&self) -> String {
-        let ssa = self.doc.ssa();
-        [
-            ssa.component_sep,
-            ssa.element_sep,
-            ssa.decimal_mark,
-            ssa.release_char,
-            ssa.repetition_sep,
-            ssa.segment_term,
-        ]
-        .iter()
-        .map(|&b| char::from(b))
-        .collect()
+        self.doc.ssa().to_bytes().map(char::from).iter().collect()
     }
 
-    /// Validate envelope, syntax and charset; with `directory`, its tables too.
-    #[pyo3(signature = (*, directory=None))]
+    /// Validate envelope, syntax and charset; with `directory`, its tables;
+    /// with `guide` (one or several), every message a guide matches.
+    #[pyo3(signature = (*, directory=None, guide=None))]
     fn validate(
         &self,
         py: Python<'_>,
         directory: Option<&crate::validate::Directory>,
+        guide: Option<crate::guide::Guides<'_>>,
     ) -> crate::validate::Report {
-        crate::validate::validate(py, &self.doc, directory)
+        let guides = guide.map(|guide| guide.list()).unwrap_or_default();
+        crate::validate::validate(py, &self.doc, directory, guides)
+    }
+
+    /// Position of the first segment equal to `value`.
+    #[pyo3(signature = (value, start=0, stop=None))]
+    fn index(
+        &self,
+        value: &Bound<'_, PyAny>,
+        start: isize,
+        stop: Option<isize>,
+    ) -> PyResult<usize> {
+        let Ok(value) = value.cast::<SegmentView>() else {
+            return Err(crate::not_found("sequence"));
+        };
+        let value = value.get();
+        value
+            .at
+            .with(|value| {
+                self.doc
+                    .with_segments(|segments| position_of(segments, value, start, stop))
+            })?
+            .ok_or_else(|| crate::not_found("sequence"))
+    }
+
+    /// How many segments equal `value`.
+    fn count(&self, value: &Bound<'_, PyAny>) -> PyResult<usize> {
+        let Ok(value) = value.cast::<SegmentView>() else {
+            return Ok(0);
+        };
+        let value = value.get();
+        value.at.with(|value| {
+            self.doc
+                .with_segments(|segments| occurrences(segments, value))
+        })
+    }
+
+    fn __eq__(&self, other: &Self) -> bool {
+        self.doc
+            .with_segments(|a| other.doc.with_segments(|b| same_segments(a, b)))
+    }
+
+    fn __hash__(&self) -> u64 {
+        self.doc.with_segments(hash_segments)
     }
 
     /// The plain-data form (format 1): dicts, lists and strings only.
@@ -657,28 +962,44 @@ impl Interchange {
 
 // ── streams ────────────────────────────────────────────────────────────────
 
-/// A Python binary file object as `Read`, called with the GIL held.
+/// The exception a file object raised, kept until the iterator can raise it.
+type Raised = Arc<Mutex<Option<PyErr>>>;
+
+/// A Python binary file object as `Read`.
 ///
 /// `read1` where the object has it: it returns what is available, so a pipe
 /// or socket yields its segments as they arrive.
 struct PyReader {
     file: Py<PyAny>,
     method: &'static str,
+    raised: Raised,
 }
 
 /// Bytes asked of a file object per call: each call takes the GIL.
 const PY_READ_CHUNK: usize = 1 << 20;
 
+impl PyReader {
+    fn chunk(&self, py: Python<'_>, len: usize) -> PyResult<PyBackedBytes> {
+        let chunk = self.file.call_method1(py, self.method, (len,))?;
+        let chunk = chunk.bind(py);
+        if chunk.is_instance_of::<PyString>() {
+            return Err(PyTypeError::new_err(
+                "the file object returned str: open it in binary mode",
+            ));
+        }
+        Ok(chunk.extract::<PyBackedBytes>()?)
+    }
+}
+
 impl Read for PyReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         Python::attach(|py| {
-            let chunk = self
-                .file
-                .call_method1(py, self.method, (buf.len(),))
-                .map_err(std::io::Error::other)?;
-            let bytes = chunk
-                .extract::<PyBackedBytes>(py)
-                .map_err(|error| std::io::Error::other(PyErr::from(error)))?;
+            let bytes = self.chunk(py, buf.len()).map_err(|error| {
+                if let Some(mut raised) = crate::lock(py, &self.raised) {
+                    *raised = Some(error);
+                }
+                std::io::Error::other("the file object raised")
+            })?;
             let n = bytes.len().min(buf.len());
             if let (Some(into), Some(from)) = (buf.get_mut(..n), bytes.get(..n)) {
                 into.copy_from_slice(from);
@@ -688,10 +1009,30 @@ impl Read for PyReader {
     }
 }
 
-type SegmentStream = Box<dyn Iterator<Item = Result<OwnedSegment, EdifactError>> + Send>;
+/// What an iterator raises for `error`: the file object's own exception, an
+/// `OSError` for a file read here, else a `ParseError`.
+fn stream_error(py: Python<'_>, error: &EdifactError, raised: &Raised) -> PyErr {
+    if let Some(error) = crate::lock(py, raised).and_then(|mut raised| raised.take()) {
+        return error;
+    }
+    match error {
+        EdifactError::Io(error) => {
+            let error = error.inner();
+            match error.raw_os_error() {
+                Some(code) => std::io::Error::from_raw_os_error(code).into(),
+                None => std::io::Error::new(error.kind(), error.to_string()).into(),
+            }
+        }
+        _ => to_py(Family::Parse, error, None),
+    }
+}
 
 /// The reader for a stream argument: a path opened in Rust, or a file object.
-fn reader_of(source: &Bound<'_, PyAny>, decode: bool) -> PyResult<Box<dyn Read + Send>> {
+fn reader_of(
+    source: &Bound<'_, PyAny>,
+    decode: bool,
+    raised: &Raised,
+) -> PyResult<Box<dyn Read + Send>> {
     let reader: Box<dyn Read + Send> = if source.hasattr("read")? {
         let method = if source.hasattr("read1")? {
             "read1"
@@ -703,6 +1044,7 @@ fn reader_of(source: &Bound<'_, PyAny>, decode: bool) -> PyResult<Box<dyn Read +
             PyReader {
                 file: source.clone().unbind(),
                 method,
+                raised: raised.clone(),
             },
         ))
     } else if let Ok(path) = source.extract::<PathBuf>() {
@@ -712,19 +1054,20 @@ fn reader_of(source: &Bound<'_, PyAny>, decode: bool) -> PyResult<Box<dyn Read +
             "a stream is a binary file object or a path",
         ));
     };
-    if decode {
-        Ok(Box::new(
-            edifact::decode_reader(reader).map_err(|error| to_py(Family::Parse, &error, None))?,
-        ))
+    Ok(if decode {
+        Box::new(DecodingReader::new(reader))
     } else {
-        Ok(reader)
-    }
+        reader
+    })
 }
+
+type SegmentStream = Box<dyn Iterator<Item = Result<OwnedSegment, EdifactError>> + Send>;
 
 /// Segments read one at a time; memory is one segment and a read buffer.
 #[pyclass(module = "edifact", frozen)]
 pub(crate) struct SegmentIterator {
-    inner: Mutex<SegmentStream>,
+    inner: Exclusive<SegmentStream>,
+    raised: Raised,
 }
 
 #[pymethods]
@@ -733,36 +1076,33 @@ impl SegmentIterator {
         slf
     }
 
-    fn __next__(&self) -> PyResult<Option<SegmentView>> {
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<SegmentView>> {
         // A segment is bounded and short work: releasing the GIL per segment
-        // costs more than it saves when other threads want it.
-        let next = match self.inner.lock() {
-            Ok(mut inner) => Ok(inner.next()),
-            Err(_) => Err(()),
-        };
-        match next {
-            Ok(Some(Ok(segment))) => Ok(Some(SegmentView {
+        // costs more than it saves. The file object's `read` releases it.
+        match self.inner.with(py, Iterator::next)? {
+            Some(Ok(segment)) => Ok(Some(SegmentView {
                 at: SegRef::Owned(Arc::new(vec![segment]), 0),
             })),
-            Ok(Some(Err(error))) => Err(to_py(Family::Parse, &error, None)),
-            Ok(None) => Ok(None),
-            Err(()) => Err(PyRuntimeError::new_err("the iterator failed earlier")),
+            Some(Err(error)) => Err(stream_error(py, &error, &self.raised)),
+            None => Ok(None),
         }
     }
 }
 
 /// Stream the segments of `source` within `limits`.
 #[pyfunction]
-#[pyo3(signature = (source, *, limits=None, decode=false))]
+#[pyo3(signature = (source, *, limits=None, decode=true))]
 fn iter_segments(
     source: &Bound<'_, PyAny>,
     limits: Option<&Limits>,
     decode: bool,
 ) -> PyResult<SegmentIterator> {
-    let reader = reader_of(source, decode)?;
+    let raised = Raised::default();
+    let reader = reader_of(source, decode, &raised)?;
     let stream: SegmentStream = Box::new(edifact::from_reader_with_config(reader, config(limits)));
     Ok(SegmentIterator {
-        inner: Mutex::new(stream),
+        inner: Exclusive::new(stream),
+        raised,
     })
 }
 
@@ -772,7 +1112,8 @@ type MessageStream =
 /// Messages read one at a time; memory is one message.
 #[pyclass(module = "edifact", frozen)]
 pub(crate) struct MessageIterator {
-    inner: Mutex<MessageStream>,
+    inner: Exclusive<MessageStream>,
+    raised: Raised,
 }
 
 #[pymethods]
@@ -782,118 +1123,167 @@ impl MessageIterator {
     }
 
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Message>> {
-        let next = py.detach(|| match self.inner.lock() {
-            Ok(mut inner) => Ok(inner.next()),
-            Err(_) => Err(()),
-        });
-        match next {
-            Ok(Some(Ok(window))) => {
-                let segments = Arc::new(window.segments);
-                Ok(Some(Message {
-                    segments: (0..segments.len())
-                        .map(|i| SegRef::Owned(segments.clone(), i))
-                        .collect(),
-                }))
-            }
-            Ok(Some(Err(error))) => Err(to_py(Family::Parse, &error, None)),
-            Ok(None) => Ok(None),
-            Err(()) => Err(PyRuntimeError::new_err("the iterator failed earlier")),
+        match self.inner.with(py, |inner| py.detach(|| inner.next()))? {
+            Some(Ok(window)) => Ok(Some(Message {
+                window: Window::Owned(Arc::new(window.segments)),
+            })),
+            Some(Err(error)) => Err(stream_error(py, &error, &self.raised)),
+            None => Ok(None),
         }
     }
 }
 
 /// Stream the `UNH`…`UNT` messages of `source` within `limits`.
 #[pyfunction]
-#[pyo3(signature = (source, *, limits=None, decode=false))]
+#[pyo3(signature = (source, *, limits=None, decode=true))]
 fn iter_messages(
     source: &Bound<'_, PyAny>,
     limits: Option<&Limits>,
     decode: bool,
 ) -> PyResult<MessageIterator> {
-    let reader = reader_of(source, decode)?;
+    let raised = Raised::default();
+    let reader = reader_of(source, decode, &raised)?;
     let stream: MessageStream = Box::new(edifact::message_windows_from_reader_with_config(
         reader,
         config(limits),
     ));
     Ok(MessageIterator {
-        inner: Mutex::new(stream),
+        inner: Exclusive::new(stream),
+        raised,
     })
 }
 
 // ── feed parser ────────────────────────────────────────────────────────────
 
+/// A decoder in front of the crate's push parser.
+struct Feed {
+    decoder: Decoder,
+    parser: edifact::FeedParser,
+    /// A decoding error: raised once the segments before it are taken.
+    error: Option<EdifactError>,
+    ended: bool,
+}
+
+impl Feed {
+    fn push(&mut self, bytes: &[u8]) {
+        if self.is_closed() {
+            return;
+        }
+        let (text, error) = self.decoder.push(bytes);
+        let _queued = self.parser.feed(&text);
+        self.error = error;
+    }
+
+    fn finish(&mut self) {
+        if self.is_closed() {
+            return;
+        }
+        let (text, error) = self.decoder.finish();
+        let _queued = self.parser.feed(&text);
+        if error.is_none() {
+            let _queued = self.parser.finish();
+        }
+        self.error = error;
+    }
+
+    fn next(&mut self) -> Option<Result<OwnedSegment, EdifactError>> {
+        if self.ended {
+            return None;
+        }
+        // Feeding nothing hands out what is queued.
+        let next = self
+            .parser
+            .feed(&[])
+            .next()
+            .or_else(|| self.error.take().map(Err));
+        self.ended = matches!(next, Some(Err(_)));
+        next
+    }
+
+    fn is_closed(&self) -> bool {
+        self.ended || self.error.is_some() || self.parser.is_finished()
+    }
+
+    fn buffered(&self) -> usize {
+        self.decoder.held() + self.parser.buffered()
+    }
+}
+
 /// Bytes pushed as they arrive; segments handed out as they complete.
 #[pyclass(module = "edifact", frozen)]
 pub(crate) struct FeedParser {
-    inner: Arc<Mutex<edifact::FeedParser>>,
+    inner: Arc<Mutex<Feed>>,
 }
 
 #[pymethods]
 impl FeedParser {
     #[new]
-    #[pyo3(signature = (*, limits=None))]
-    fn new(limits: Option<&Limits>) -> Self {
+    #[pyo3(signature = (*, limits=None, decode=true))]
+    fn new(limits: Option<&Limits>, decode: bool) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(edifact::FeedParser::with_config(config(limits)))),
+            inner: Arc::new(Mutex::new(Feed {
+                decoder: Decoder::new(decode),
+                parser: edifact::FeedParser::with_config(config(limits)),
+                error: None,
+                ended: false,
+            })),
         }
     }
 
     /// Add `data` and return the segments it completes.
     #[pyo3(signature = (data, /))]
-    fn feed(&self, data: &Bound<'_, PyAny>) -> PyResult<FeedIterator> {
-        let mut parser = self.lock()?;
-        if let Ok(bytes) = data.cast::<PyBytes>() {
-            let _queued = parser.feed(bytes.as_bytes());
+    fn feed(&self, py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<FeedIterator> {
+        let bytes: Cow<'_, [u8]> = if let Ok(bytes) = data.cast::<PyBytes>() {
+            Cow::Borrowed(bytes.as_bytes())
         } else if let Ok(array) = data.cast::<PyByteArray>() {
-            let _queued = parser.feed(&array.to_vec());
+            Cow::Owned(array.to_vec())
         } else if data.cast::<PyMemoryView>().is_ok() {
             let bytes = data.call_method0("tobytes")?.extract::<PyBackedBytes>()?;
-            let _queued = parser.feed(&bytes);
+            Cow::Owned(bytes.to_vec())
         } else {
             return Err(PyTypeError::new_err(
                 "feed takes bytes, bytearray or memoryview",
             ));
-        }
+        };
+        self.lock(py)?.push(&bytes);
         Ok(self.iterator())
     }
 
     /// End the input and return the remaining segments.
-    fn close(&self) -> PyResult<FeedIterator> {
-        let _queued = self.lock()?.finish();
+    fn close(&self, py: Python<'_>) -> PyResult<FeedIterator> {
+        self.lock(py)?.finish();
         Ok(self.iterator())
     }
 
     /// The input ended, or an error ended it.
     #[getter]
-    fn closed(&self) -> PyResult<bool> {
-        Ok(self.lock()?.is_finished())
+    fn closed(&self, py: Python<'_>) -> PyResult<bool> {
+        Ok(self.lock(py)?.is_closed())
     }
 
     /// Bytes held that are not yet part of a segment handed out.
     #[getter]
-    fn buffered(&self) -> PyResult<usize> {
-        Ok(self.lock()?.buffered())
+    fn buffered(&self, py: Python<'_>) -> PyResult<usize> {
+        Ok(self.lock(py)?.buffered())
     }
 
-    fn __repr__(&self) -> PyResult<String> {
-        let parser = self.lock()?;
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let feed = self.lock(py)?;
         Ok(format!(
             "<FeedParser buffered={} closed={}>",
-            parser.buffered(),
-            if parser.is_finished() {
-                "True"
-            } else {
-                "False"
-            }
+            feed.buffered(),
+            if feed.is_closed() { "True" } else { "False" }
         ))
     }
 }
 
+fn lock_feed<'a>(py: Python<'_>, feed: &'a Mutex<Feed>) -> PyResult<MutexGuard<'a, Feed>> {
+    crate::lock(py, feed).ok_or_else(|| PyRuntimeError::new_err("the parser failed earlier"))
+}
+
 impl FeedParser {
-    fn lock(&self) -> PyResult<std::sync::MutexGuard<'_, edifact::FeedParser>> {
-        self.inner
-            .lock()
-            .map_err(|_| PyRuntimeError::new_err("the parser failed earlier"))
+    fn lock(&self, py: Python<'_>) -> PyResult<MutexGuard<'_, Feed>> {
+        lock_feed(py, &self.inner)
     }
 
     fn iterator(&self) -> FeedIterator {
@@ -906,7 +1296,7 @@ impl FeedParser {
 /// The segments a feed or close made ready; segments not taken stay queued.
 #[pyclass(module = "edifact", frozen)]
 pub(crate) struct FeedIterator {
-    parser: Arc<Mutex<edifact::FeedParser>>,
+    parser: Arc<Mutex<Feed>>,
 }
 
 #[pymethods]
@@ -915,12 +1305,8 @@ impl FeedIterator {
         slf
     }
 
-    fn __next__(&self) -> PyResult<Option<SegmentView>> {
-        let next = match self.parser.lock() {
-            // Feeding nothing hands out what is queued.
-            Ok(mut parser) => parser.feed(&[]).next(),
-            Err(_) => return Err(PyRuntimeError::new_err("the parser failed earlier")),
-        };
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<SegmentView>> {
+        let next = lock_feed(py, &self.parser)?.next();
         match next {
             Some(Ok(segment)) => Ok(Some(SegmentView {
                 at: SegRef::Owned(Arc::new(vec![segment]), 0),
@@ -935,6 +1321,8 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<FeedParser>()?;
     m.add_class::<FeedIterator>()?;
     m.add_function(wrap_pyfunction!(parse, m)?)?;
+    // Private: set, not added, so `__all__` does not list it.
+    m.setattr("_segment", wrap_pyfunction!(_segment, m)?)?;
     m.add_function(wrap_pyfunction!(iter_segments, m)?)?;
     m.add_function(wrap_pyfunction!(iter_messages, m)?)?;
     m.add_function(wrap_pyfunction!(encode_interchange, m)?)?;

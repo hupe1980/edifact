@@ -34,6 +34,13 @@ expect_pass
 printf '%s\n' '[x](../.specify/memory/constitution.md)' > "$fixture/site/content/_index.md"
 expect_fail 'leak from site content'
 printf '' > "$fixture/site/content/_index.md"
+mkdir -p "$fixture/python/src"
+printf '%s\n' '// concepts/ROADMAP.md' > "$fixture/python/src/lib.rs"
+expect_fail 'leak from the Python package'
+printf '' > "$fixture/python/src/lib.rs"
+printf '%s\n' 'see specs/001-example/spec.md' > "$fixture/SECURITY.md"
+expect_fail 'leak from the security policy'
+rm "$fixture/SECURITY.md"
 mkdir -p "$fixture/concepts"
 expect_pass
 valid_roadmap

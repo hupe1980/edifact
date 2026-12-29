@@ -38,10 +38,9 @@
     <p class="eyebrow">ISO 9735 · Rust · Python</p>
     <h1>EDIFACT for Rust and Python that refuses to guess.</h1>
     <p class="hero-lede">
-      Zero-copy and sans-I/O parsing, typed derive macros, layered validation,
-      <code>CONTRL</code> acknowledgements and a writer that computes its own
-      envelope. Malformed input is an <em>error</em>,
-      never a plausible-looking wrong value.
+      Parse, validate, write and acknowledge EDIFACT (ISO 9735) interchanges.
+      Malformed input is an <em>error</em>, never a plausible-looking wrong
+      value.
     </p>
 
     <div class="hero-actions">
@@ -113,6 +112,16 @@ struct Nad {
       <p>A message dropped without <code>finish()</code> gets no
       <code>UNT</code>. After a failed write the writer is poisoned; a refusal
       writes nothing.</p>
+    </li>
+    <li>
+      <h3>Implementation guides as data</h3>
+      <p>Load a guide (MIG) as JSON and check places, order, counts,
+      representations and codes.</p>
+    </li>
+    <li>
+      <h3><code>CONTRL</code> from the report</h3>
+      <p>Acknowledge or reject from the validation report, even when the
+      interchange does not parse.</p>
     </li>
     <li>
       <h3>Dates by format code</h3>

@@ -74,7 +74,7 @@ use std::collections::HashSet;
 /// let segs: Vec<_> = edifact::from_bytes(input).collect::<Result<_, _>>()?;
 /// let result = edifact::validate_envelope(&segs)?;
 /// assert_eq!(result.interchange.header.sender.id, "S");
-/// assert!(result.interchange.is_test());
+/// assert!(result.interchange.header.test_indicator);
 /// # Ok::<(), edifact::EdifactError>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -91,24 +91,6 @@ pub struct InterchangeEnvelope {
     pub declared_unit_count: u32,
     /// Actual unit count observed (groups if groups present; messages otherwise).
     pub actual_unit_count: u32,
-}
-
-impl InterchangeEnvelope {
-    /// Whether the test indicator (`UNB` DE 0035) is set.
-    ///
-    /// Test interchanges must not be processed as production data.
-    #[inline]
-    #[must_use]
-    pub fn is_test(&self) -> bool {
-        self.header.is_test()
-    }
-
-    /// Whether the sender requests an acknowledgement (`UNB` DE 0031).
-    #[inline]
-    #[must_use]
-    pub fn ack_requested(&self) -> bool {
-        self.header.ack_requested()
-    }
 }
 
 impl std::fmt::Display for InterchangeEnvelope {
@@ -142,6 +124,10 @@ pub struct MessageEnvelope {
     pub controlling_agency: String,
     /// Association assigned code (MIG version), e.g. `"FV2510"`.
     pub association_code: String,
+    /// Code list directory version number (UNH S009 DE 0110), if present.
+    pub code_list_version: Option<String>,
+    /// Message type sub-function identification (UNH S009 DE 0113), if present.
+    pub message_sub_function: Option<String>,
     /// Common access reference (UNH DE 0068, element index 2), if present.
     ///
     /// A reference shared across related messages or exchanges on the same network
@@ -380,6 +366,10 @@ pub struct MessageIdentifier<'a> {
     ///
     /// Matches `MessageEnvelope::association_code` for the same message.
     pub association_code: &'a str,
+    /// Code list directory version number (UNH S009 DE 0110).
+    pub code_list_version: &'a str,
+    /// Message type sub-function identification (UNH S009 DE 0113).
+    pub sub_function: &'a str,
 }
 
 impl<'a> MessageIdentifier<'a> {
@@ -410,6 +400,8 @@ impl<'a> MessageIdentifier<'a> {
             release,
             controlling_agency,
             association_code: "",
+            code_list_version: "",
+            sub_function: "",
         }
     }
 
@@ -417,6 +409,20 @@ impl<'a> MessageIdentifier<'a> {
     #[must_use]
     pub const fn with_association_code(mut self, code: &'a str) -> Self {
         self.association_code = code;
+        self
+    }
+
+    /// Set the code list directory version number (S009 DE 0110).
+    #[must_use]
+    pub const fn with_code_list_version(mut self, version: &'a str) -> Self {
+        self.code_list_version = version;
+        self
+    }
+
+    /// Set the message type sub-function identification (S009 DE 0113).
+    #[must_use]
+    pub const fn with_sub_function(mut self, code: &'a str) -> Self {
+        self.sub_function = code;
         self
     }
 }
@@ -459,6 +465,8 @@ pub fn parse_unh<'a>(unh: &'a Segment<'_>) -> Result<MessageIdentifier<'a>, Edif
         release: elem.get_component(2).unwrap_or(""),
         controlling_agency: elem.get_component(3).unwrap_or(""),
         association_code: elem.get_component(4).unwrap_or(""),
+        code_list_version: elem.get_component(5).unwrap_or(""),
+        sub_function: elem.get_component(6).unwrap_or(""),
     })
 }
 
@@ -714,6 +722,36 @@ fn text(seg: &Segment<'_>, element: usize, component: usize) -> String {
     seg.component_str(element, component)
         .unwrap_or("")
         .to_owned()
+}
+
+/// Component `component` of element `element`, `None` when absent or empty.
+fn optional(seg: &Segment<'_>, element: usize, component: usize) -> Option<String> {
+    seg.component_str(element, component)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+/// What identifies a message within its group, or within an interchange
+/// without groups: DE 0062 and S009 (ISO 9735-10, `UNH` note).
+pub(crate) fn message_key<'s>(unh: &'s Segment<'_>) -> [&'s str; 8] {
+    let part = |element, component| unh.component_str(element, component).unwrap_or("");
+    [
+        part(0, 0),
+        part(1, 0),
+        part(1, 1),
+        part(1, 2),
+        part(1, 3),
+        part(1, 4),
+        part(1, 5),
+        part(1, 6),
+    ]
+}
+
+/// What identifies a group within its interchange: S006, S007 and DE 0048
+/// (ISO 9735-10, `UNG` note).
+fn group_key<'s>(ung: &'s Segment<'_>) -> [&'s str; 5] {
+    let part = |element, component| ung.component_str(element, component).unwrap_or("");
+    [part(4, 0), part(1, 0), part(1, 1), part(2, 0), part(2, 1)]
 }
 
 /// Shared extraction used by both the strict and the lenient entry points.
@@ -1201,8 +1239,7 @@ fn extract_content(
             .collect();
         Ok((groups, messages))
     } else {
-        let mut seen_refs = HashSet::new();
-        let messages = extract_messages_flat(inner, version, sink, &mut seen_refs)?;
+        let messages = extract_messages_flat(inner, version, sink)?;
         Ok((vec![], messages))
     }
 }
@@ -1234,10 +1271,7 @@ fn extract_with_groups(
     sink: &mut ErrorSink,
 ) -> Result<Vec<FunctionalGroupEnvelope>, EdifactError> {
     let mut groups: Vec<FunctionalGroupEnvelope> = Vec::new();
-    // DE 0048 must be unique within the interchange (ISO 9735-1 §7.3); DE 0062
-    // must be unique across the whole interchange, so the set spans all groups.
-    let mut seen_group_refs: HashSet<String> = HashSet::new();
-    let mut seen_message_refs: HashSet<String> = HashSet::new();
+    let mut seen_groups = HashSet::new();
     let mut i = 0;
 
     while i < inner.len() {
@@ -1250,7 +1284,7 @@ fn extract_with_groups(
                 let ung = &inner[ung_idx];
                 // UNG DE 0048 — group reference number, the only mandatory element.
                 let group_ref = text(ung, 4, 0);
-                if !group_ref.is_empty() && !seen_group_refs.insert(group_ref.clone()) {
+                if !group_ref.is_empty() && !seen_groups.insert(group_key(ung)) {
                     sink.push(EdifactError::DuplicateReference {
                         tag: "UNG".to_owned(),
                         reference: group_ref.clone(),
@@ -1270,8 +1304,7 @@ fn extract_with_groups(
                 }
 
                 let group_content = &inner[ung_idx + 1..une_idx];
-                let messages =
-                    extract_messages_flat(group_content, version, sink, &mut seen_message_refs)?;
+                let messages = extract_messages_flat(group_content, version, sink)?;
                 let actual_message_count = sink.recover(
                     u32::try_from(messages.len()).map_err(|_| EdifactError::InterchangeTooLarge {
                         count: messages.len() as u64,
@@ -1301,11 +1334,6 @@ fn extract_with_groups(
                     });
                 }
 
-                let optional = |element: usize| {
-                    ung.component_str(element, 0)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                };
                 groups.push(FunctionalGroupEnvelope {
                     group_id: text(ung, 0, 0),
                     app_sender: text(ung, 1, 0),
@@ -1313,17 +1341,14 @@ fn extract_with_groups(
                     app_recipient: text(ung, 2, 0),
                     app_recipient_qualifier: text(ung, 2, 1),
                     date: text(ung, 3, 0),
-                    time: ung
-                        .component_str(3, 1)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned),
+                    time: optional(ung, 3, 1),
                     group_ref,
                     controlling_agency: text(ung, 5, 0),
                     // UNG S008 — version (DE 0052) + release (DE 0054).
                     version: text(ung, 6, 0),
                     release: text(ung, 6, 1),
                     // UNG DE 0058 — application password.
-                    application_password: optional(7),
+                    application_password: optional(ung, 7, 0),
                     declared_message_count: declared.unwrap_or(0),
                     actual_message_count,
                     messages,
@@ -1370,9 +1395,9 @@ fn extract_messages_flat(
     segments: &[Segment<'_>],
     version: Option<crate::SyntaxVersion>,
     sink: &mut ErrorSink,
-    seen_refs: &mut HashSet<String>,
 ) -> Result<Vec<MessageEnvelope>, EdifactError> {
     let mut messages: Vec<MessageEnvelope> = Vec::new();
+    let mut seen = HashSet::new();
     // Index of the `UNH` that opened the message currently being read.  A single
     // `Option` carries the whole "are we inside a message" state, so the index
     // cannot be read while absent.
@@ -1400,7 +1425,7 @@ fn extract_messages_flat(
                 let unh = &segments[msg_start_idx];
 
                 let message_ref = text(unh, 0, 0);
-                if !message_ref.is_empty() && !seen_refs.insert(message_ref.clone()) {
+                if !message_ref.is_empty() && !seen.insert(message_key(unh)) {
                     sink.push(EdifactError::DuplicateReference {
                         tag: "UNH".to_owned(),
                         reference: message_ref.clone(),
@@ -1448,21 +1473,17 @@ fn extract_messages_flat(
                     release: text(unh, 1, 2),
                     controlling_agency: text(unh, 1, 3),
                     association_code: text(unh, 1, 4),
+                    code_list_version: optional(unh, 1, 5),
+                    message_sub_function: optional(unh, 1, 6),
                     // UNH element [2]: DE 0068 — common access reference
-                    common_access_ref: unh
-                        .component_str(2, 0)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned),
+                    common_access_ref: optional(unh, 2, 0),
                     // UNH element [3]: S010 — sequence of transfers (DE 0070)
                     // and first/last transfer (DE 0073)
                     sequence_of_transfers: unh
                         .component_str(3, 0)
                         .filter(|s| !s.is_empty())
                         .and_then(|s| s.parse::<u32>().ok()),
-                    transfer_position: unh
-                        .component_str(3, 1)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned),
+                    transfer_position: optional(unh, 3, 1),
                     declared_segment_count: declared.unwrap_or(0),
                     actual_segment_count,
                     header_span: unh.span,
@@ -1591,6 +1612,38 @@ mod tests {
         }
     }
 
+    /// ISO 9735-10: DE 0062 with S009 identifies a message within its group;
+    /// S006, S007 and DE 0048 identify a group within its interchange.
+    #[test]
+    fn a_reference_repeats_only_with_the_rest_of_its_identity() {
+        let group = |sender: &str, reference: &str| {
+            format!(
+                "UNG+ORDERS+{sender}+R+200101:0900+{reference}+UN+D:96A'\
+                 UNH+1+ORDERS:D:96A:UN'BGM+220'UNT+3+1'UNE+1+{reference}'"
+            )
+        };
+        let duplicates = |body: String, count: usize| {
+            let raw = format!("UNB+UNOA:3+S+R+200101:0900+1'{body}UNZ+{count}+1'");
+            match parse_and_validate(raw.as_bytes()) {
+                Ok(_) => None,
+                Err(EdifactError::DuplicateReference { tag, .. }) => Some(tag),
+                Err(other) => panic!("{other}"),
+            }
+        };
+        assert_eq!(duplicates(group("A", "1") + &group("A", "2"), 2), None);
+        assert_eq!(duplicates(group("A", "1") + &group("B", "1"), 2), None);
+        assert_eq!(
+            duplicates(group("A", "1") + &group("A", "1"), 2).as_deref(),
+            Some("UNG")
+        );
+        let message = |kind: &str| format!("UNH+1+{kind}:D:96A:UN'BGM+220'UNT+3+1'");
+        assert_eq!(duplicates(message("ORDERS") + &message("INVOIC"), 2), None);
+        assert_eq!(
+            duplicates(message("ORDERS") + &message("ORDERS"), 2).as_deref(),
+            Some("UNH")
+        );
+    }
+
     #[test]
     fn duplicate_message_references_are_rejected() {
         let input = b"UNB+UNOA:1+S+R+200101:0900+C1'\
@@ -1665,7 +1718,7 @@ mod tests {
         assert_eq!(result.interchange.header.control_ref, "00001");
         assert_eq!(result.interchange.declared_unit_count, 1);
         assert_eq!(result.interchange.actual_unit_count, 1);
-        assert!(!result.interchange.is_test());
+        assert!(!result.interchange.header.test_indicator);
         assert!(!result.has_functional_groups());
         assert_eq!(result.message_count(), 1);
         assert_eq!(result.messages[0].message_type, "ORDERS");
@@ -1781,14 +1834,14 @@ mod tests {
             r.interchange.header.test_indicator,
             "test_indicator should be true"
         );
-        assert!(r.interchange.is_test(), "is_test() convenience must agree");
+        assert!(r.interchange.header.test_indicator);
     }
 
     #[test]
     fn no_test_indicator_defaults_false() {
         let r = parse_and_validate(VALID_INTERCHANGE).unwrap();
         assert!(!r.interchange.header.test_indicator);
-        assert!(!r.interchange.is_test());
+        assert!(!r.interchange.header.test_indicator);
     }
 
     #[test]
@@ -1844,14 +1897,14 @@ mod tests {
                       UNZ+1+1'";
         let r = parse_and_validate(input).expect("UNB with ack-request must parse ok");
         assert!(r.interchange.header.acknowledgement_requested);
-        assert!(r.interchange.ack_requested());
+        assert!(r.interchange.header.acknowledgement_requested);
     }
 
     #[test]
     fn acknowledgement_request_defaults_false() {
         let r = parse_and_validate(VALID_INTERCHANGE).unwrap();
         assert!(!r.interchange.header.acknowledgement_requested);
-        assert!(!r.interchange.ack_requested());
+        assert!(!r.interchange.header.acknowledgement_requested);
     }
 
     #[test]

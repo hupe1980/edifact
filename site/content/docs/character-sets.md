@@ -1,10 +1,11 @@
 +++
 title = "Character Sets"
-description = "Decode UNOA-UNOL, UNOW and UNOY interchanges, encode text for the wire, and validate a payload against the repertoire its own UNB declares."
+description = "Decode and encode EDIFACT character sets UNOA to UNOL, UNOW and UNOY as UNB declares them, and check a payload against its repertoire."
 weight = 25
-+++
 
-# Character Sets
+[extra]
+seo_title = "EDIFACT character sets: UNOA, UNOB, UNOC, UNOY"
++++
 
 `UNB` S001 component 1, the **syntax identifier**, names the interchange's
 repertoire. Service characters, tags and the identifier are ASCII in every
@@ -345,8 +346,6 @@ assert!(!Charset::UnoA.permits('a'));
 assert_eq!(Charset::UnoA.first_violation("ORDER"), None);
 assert_eq!(Charset::UnoA.first_violation("ORDer"), Some((3, 'e')));
 ```
-
----
 
 ## Further reading
 

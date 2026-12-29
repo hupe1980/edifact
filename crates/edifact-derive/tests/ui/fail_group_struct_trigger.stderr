@@ -1,0 +1,11 @@
+error: field `lines`: the first field of group SG1 is its trigger, one segment that is always present; give it a plain segment type
+  --> tests/ui/fail_group_struct_trigger.rs:12:5
+   |
+12 |     lines: Vec<Lin>,
+   |     ^^^^^
+
+error: group SG2 needs a first field: its trigger segment
+  --> tests/ui/fail_group_struct_trigger.rs:17:8
+   |
+17 | struct Empty {}
+   |        ^^^^^

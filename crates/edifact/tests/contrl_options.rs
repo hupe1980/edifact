@@ -823,3 +823,92 @@ fn reply_identity_values_round_trip_through_escaping() {
     assert_eq!(uci.component_str(2, 0), Some("R:2"));
     validate_envelope(&reply).expect("valid reply");
 }
+
+// ── what one missing segment reaches ─────────────────────────────────────────
+
+/// A mandatory segment missing from one message is reported on that message:
+/// the interchange and its other messages stay acknowledged.
+#[test]
+fn a_missing_segment_rejects_only_its_message() {
+    use edifact::ProfileRulePack;
+    let raw = interchange(
+        UNB_3,
+        "UNH+1+ORDERS:D:96A:UN'BGM+220'UNT+3+1'UNH+2+ORDERS:D:96A:UN'BGM+220'DTM+137:20260101:102'UNT+4+2'",
+        2,
+    );
+    let segments = parse(&raw);
+    let validated = validate_envelope(&segments).expect("clean envelope");
+    let pack = ProfileRulePack::new("test")
+        .for_message_type("ORDERS")
+        .require_segment("DTM", "R-DTM");
+    let report = ValidationContext::builder()
+        .with_profile_pack(pack)
+        .build()
+        .validate(&segments);
+    assert_eq!(report.errors().len(), 1);
+    assert_eq!(
+        wire(Contrl::from_report(&validated, &segments, &report)),
+        format!("UNH+ACK1+CONTRL:D:3:UN'{UCI}+7'UCM+1+ORDERS:D:96A:UN+4+13'UNT+4+ACK1'")
+    );
+}
+
+/// Findings from several validators arrive in any order; the reports follow
+/// the subject, one `UCS` per segment.
+#[test]
+fn segment_reports_follow_the_subject() {
+    let subject = ContrlSubject::new(
+        edifact::InterchangeAddress::new(
+            edifact::Charset::UnoC,
+            edifact::SyntaxVersion::V3,
+            edifact::Party::new("S"),
+            edifact::Party::new("R"),
+            "IC9",
+        )
+        .unwrap(),
+    )
+    .with_message(edifact::MessageIdentity::new("1", "ORDERS", "D", "96A", "UN").unwrap())
+    .unwrap();
+    use edifact::contrl::SyntaxError::{InvalidValue, Missing};
+    let locations = [
+        ContrlLocation::ucd(0, 5, 3, InvalidValue).unwrap(),
+        ContrlLocation::ucd(0, 2, 4, Missing).unwrap(),
+        ContrlLocation::ucd(0, 5, 2, InvalidValue).unwrap(),
+        ContrlLocation::ucs(0, 5, Missing).unwrap(),
+    ];
+    let contrl =
+        Contrl::from_locations(&subject, &locations, &ContrlOptions::default()).expect("fits");
+    assert_eq!(
+        wire(contrl),
+        "UNH+ACK1+CONTRL:D:3:UN'UCI+IC9+S+R+7'UCM+1+ORDERS:D:96A:UN+4'\
+         UCS+2'UCD+13+4'UCS+5+13'UCD+12+2'UCD+12+3'UNT+9+ACK1'"
+    );
+}
+
+/// `UCI` copies all of S002 and S003, `UCM` all of S009, and the reply's `UNB`
+/// returns the internal identifications to their owners.
+#[test]
+fn reports_copy_the_whole_identification() {
+    let raw = interchange(
+        "UNB+UNOC:4+S:14:DIV1:SUB1+R::DIV2+20261001:0700+IC9'",
+        "UNH+1+ORDERS:D:96A:UN:A1:99B:SUB'BGM+220'UNT+9+1'",
+        1,
+    );
+    let (segments, validated, report) = subject(&raw);
+    let contrl = Contrl::from_report(&validated, &segments, &report);
+    let recovered = RecoveredInterchange::scan(raw.as_bytes(), &RecoveryConfig::default());
+    let scanned = from_recovered(&recovered, &[], &ContrlOptions::default()).unwrap();
+    let reply = contrl
+        .to_interchange_string("UNOC", "4", "20261002", "0800", "ACK")
+        .unwrap();
+    assert!(
+        reply.starts_with("UNB+UNOC:4+R::DIV2+S:14:DIV1:SUB1+20261002:0800+ACK'"),
+        "{reply}"
+    );
+    for text in [wire(contrl), wire(scanned)] {
+        assert!(text.contains("UCI+IC9+S:14:DIV1:SUB1+R::DIV2+7'"), "{text}");
+        assert!(
+            text.contains("UCM+1+ORDERS:D:96A:UN:A1:99B:SUB+4+29+UNT'"),
+            "{text}"
+        );
+    }
+}

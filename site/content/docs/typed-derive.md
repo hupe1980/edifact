@@ -1,14 +1,15 @@
 +++
 title = "Typed Derive"
-description = "Map EDIFACT segments and messages onto Rust structs with #[derive(EdifactDeserialize, EdifactSerialize)] and address fields by UN/EDIFACT data element identifier."
+description = "Map EDIFACT segments, composites, segment groups and messages onto Rust structs, and address fields by data element identifier."
 weight = 50
+
+[extra]
+seo_title = "Map EDIFACT to Rust structs with derive"
 +++
 
 `#[derive(EdifactDeserialize, EdifactSerialize)]` maps EDIFACT segments and
 messages onto plain Rust structs. Composite elements get
 `EdifactCompositeDeserialize` / `EdifactCompositeSerialize`.
-
----
 
 ## Quick example
 
@@ -34,8 +35,6 @@ assert_eq!(bgm.document_number, "PO-4711");
 assert_eq!(bgm.function_code.as_deref(), Some("9"));
 # Ok::<(), edifact::EdifactError>(())
 ```
-
----
 
 ## Struct-level attributes (`#[edifact(...)]` on the struct)
 
@@ -72,11 +71,20 @@ struct NadMs {
 }
 ```
 
-The generated `matches_segment` checks that element 0 equals `"MS"`. `*` is a
-wildcard:
+The generated `matches_segment` checks that element 0 equals `"MS"`, and
+serialization writes it. `*` is a wildcard; a field at element 0 then holds the
+code that matched, and writing refuses a code the pattern does not match:
 
-```text
-#[edifact(segment = "NAD", qualifier = "M*")]   // matches "MS", "MR", "MT", …
+```rust
+# use edifact::{EdifactDeserialize, EdifactSerialize};
+#[derive(EdifactDeserialize, EdifactSerialize)]
+#[edifact(segment = "NAD", qualifier = "M*")]   // MS, MR, MT, …
+struct MarketParty {
+    #[edifact(element = 0)]
+    role: String,
+    #[edifact(element = 1)]
+    party_id: Option<String>,
+}
 ```
 
 ### `qualifier_from = N` — dynamic qualifier at runtime
@@ -195,8 +203,6 @@ const C080: &[ComponentRef] = &[
 ];
 ```
 
----
-
 ## Field-level attributes (`#[edifact(...)]` on a field)
 
 ### `element = N` — positional element index (0-based)
@@ -276,49 +282,29 @@ struct Nad {
 `EdifactCompositeDeserialize` impl. Field *n* maps to component *n*, so
 `NAD+BY+4711::9` fills `id = "4711"`, `code_list = None`, `agency = Some("9")`;
 `#[edifact(component = N)]` pins a field. A bare `String` component is
-mandatory (`E021` when absent or empty); `Option<String>` is not.
+mandatory (`E021` when absent or empty); `Option<String>` is not. An
+`Option<PartyId>` is `None` when the element is absent or empty. The composite
+owns its element: no other field may map a component of it.
 
-### `group` — repeated segment group
+### `group` — a segment group
 
-```rust
-# use edifact::{EdifactDeserialize, EdifactSerialize};
-# #[derive(EdifactDeserialize, EdifactSerialize)]
-# #[edifact(segment = "BGM")]
-# #[derive(Debug)] struct Bgm { #[edifact(element = 0)] code: String }
-# #[derive(EdifactDeserialize, EdifactSerialize)]
-# #[edifact(segment = "DTM")]
-# #[derive(Debug)] struct Dtm { #[edifact(element = 0)] value: String }
-# #[derive(EdifactDeserialize, EdifactSerialize)]
-# #[edifact(segment = "NAD")]
-# #[derive(Debug)] struct Nad { #[edifact(element = 0)] qualifier: String }
-# #[derive(EdifactDeserialize, EdifactSerialize)]
-# #[edifact(segment = "LIN")]
-# #[derive(Debug)] struct Lin { #[edifact(element = 0)] line_no: String }
-#[derive(EdifactDeserialize)]
-struct OrderMessage {
-    bgm: Option<Bgm>,
-    #[edifact(group)]
-    lines: Vec<Lin>,     // every LIN segment in the message
-}
-```
-
-`group` on a `Vec<T>` collects every segment `T::matches_segment` accepts; `T`
-must implement `EdifactSegmentTag`. For segment-group *structure*, see
-[Segment Groups](@/docs/segment-groups.md).
+The field's type is a [segment group struct](#segment-groups).
 
 ### `repeat` — repeated *data element*
 
-`group` repeats the **segment**; `repeat` repeats the **data element inside one
-segment** (ISO 9735-1 §8.7):
+A `Vec<T>` in a message struct repeats the **segment**; `repeat` in a segment
+struct repeats the **data element inside one segment** (ISO 9735-1 §8.7):
 
 ```text
-RFF+ON:1'RFF+ON:2'       two RFF segments          → #[edifact(group)]
-RFF+ON:1*ON:2            one RFF, two occurrences  → #[edifact(repeat)]
+RFF+ON:1'RFF+ON:2'       two RFF segments          → Vec<Rff> in the message
+RFF+ON:1*ON:2            one RFF, two occurrences  → #[edifact(repeat)] in Rff
 ```
 
 Each **occurrence** carries every component, hence `ON` twice. On write, a
 non-repeating field in the same element is emitted once per occurrence; a
-repeating one contributes its *k*-th item.
+repeating one contributes its *k*-th item. On read, a non-repeating field has to
+be the same in every occurrence (`E027`), and an element no `repeat` field maps
+may occur once (`E047`): nothing the message carries is dropped.
 
 ```rust
 use edifact::{EdifactDeserialize, EdifactSerialize, from_bytes};
@@ -343,7 +329,8 @@ assert_eq!(rff.numbers, ["1", "2", "3"]);
 ```
 
 An occurrence without the component yields `""`: positions are significant
-(§8.8.4). An empty `Vec` writes the element as absent (§8.8.2).
+(§8.8.4). An empty `Vec` writes the element as absent (§8.8.2), and an absent
+one reads as an empty `Vec`.
 
 Writing needs an active repetition separator, else
 [`E037`](@/docs/error-reference.md#e037-repetitionseparatornotdeclared) — see
@@ -383,8 +370,6 @@ struct OrderMessage {
 
 In a message struct, `qualifier` on a field selects the segment by element 0.
 
----
-
 ## Message structs
 
 A struct **without** `#[edifact(segment = "TAG")]` is a **message struct**.
@@ -414,7 +399,6 @@ struct OrderMessage {
     buyer: Option<Nad>,              // finds NAD where element 0 == "BY"
     #[edifact(qualifier = "SU")]
     supplier: Option<Nad>,           // finds NAD where element 0 == "SU"
-    #[edifact(group)]
     lines: Vec<Lin>,                 // collects all LIN segments
 }
 
@@ -423,31 +407,110 @@ let msg = OrderMessage::edifact_deserialize(&segs)?;
 # Ok::<(), edifact::EdifactError>(())
 ```
 
-Field rules:
-- `Option<T>` — field is optional; returns `None` if the segment is not found.
-- `T` (non-optional) — field is required; returns `EdifactError::MissingSegment` if absent.
-- `Vec<T>` with `#[edifact(group)]` — zero or more matches.
+| Field type | Absent | Several |
+|---|---|---|
+| `T` | `E015` | the first |
+| `Option<T>` | `None` | the first |
+| `Vec<T>` | empty | all, in message order |
 
----
+A segment belongs to a field when it has the tag and the qualifier of `T`,
+wherever it stands in the message; one that fits no field is skipped. Where
+position matters, use segment groups.
+
+## Segment groups
+
+`#[edifact(group = "SG…")]` on a struct makes it a segment group: its first
+field is the trigger segment, the others follow in message order. A message or
+group struct holds it in a field marked `#[edifact(group)]`.
+
+```rust
+use edifact::{EdifactDeserialize, EdifactSerialize};
+
+#[derive(Debug, EdifactDeserialize, EdifactSerialize)]
+#[edifact(segment = "BGM")]
+struct Bgm { code: String }
+
+#[derive(Debug, EdifactDeserialize, EdifactSerialize)]
+#[edifact(segment = "NAD")]
+struct Nad { role: String }
+
+#[derive(Debug, EdifactDeserialize, EdifactSerialize)]
+#[edifact(segment = "LIN")]
+struct Lin { number: u32 }
+
+#[derive(Debug, EdifactDeserialize, EdifactSerialize)]
+#[edifact(segment = "RFF")]
+struct Rff {
+    #[edifact(element = 0, component = 0)]
+    code: String,
+    #[edifact(element = 0, component = 1)]
+    number: String,
+}
+
+#[derive(Debug, EdifactDeserialize, EdifactSerialize)]
+#[edifact(group = "SG2")]
+struct Party {
+    nad: Nad,
+    references: Vec<Rff>,
+}
+
+#[derive(Debug, EdifactDeserialize, EdifactSerialize)]
+#[edifact(group = "SG25")]
+struct Line {
+    lin: Lin,
+    references: Vec<Rff>,
+}
+
+#[derive(Debug, EdifactDeserialize, EdifactSerialize)]
+struct Orders {
+    bgm: Bgm,
+    #[edifact(group)]
+    parties: Vec<Party>,
+    #[edifact(group)]
+    lines: Vec<Line>,
+}
+
+let body = "BGM+220'NAD+BY'RFF+VA:1'NAD+SU'LIN+1'RFF+ON:7'";
+let orders: Orders = edifact::deserialize_str(body)?;
+
+// Each RFF is in the group it stands in.
+assert_eq!(orders.parties[0].references[0].number, "1");
+assert!(orders.parties[1].references.is_empty());
+assert_eq!(orders.lines[0].references[0].number, "7");
+assert_eq!(edifact::to_edifact_string(&orders)?, body);
+# Ok::<(), edifact::EdifactError>(())
+```
+
+A message struct with a `group` field is read in declaration order by a
+[`GroupSchema`](@/docs/segment-groups.md) built from the structs once:
+
+- `T` occurs exactly once, `Option<T>` at most once, `Vec<T>` any number of
+  times; one too many is `E069` (segment) or `E070` (group), a missing one `E015`.
+- A segment that fits no field is `E068`; the envelope (`UNB`, `UNG`, `UNH` and
+  their trailers) is exempt. `#[edifact(allow_unplaced)]` on the message struct
+  skips such segments instead. Use it with care: segments of a group the struct
+  leaves out can then land in another group that takes the same tag.
+- Two fields may hold the same tag under different qualifiers, given on the
+  segment struct or on the field; for a group, on its trigger.
 
 ## Attribute summary table
 
 | Attribute | Target | Description |
 |---|---|---|
 | `segment = "TAG"` | struct | Declares a segment struct with the given 3-letter tag |
-| `qualifier = "Q"` | struct | Filter — segment must have element 0 == `"Q"` (supports `*` suffix wildcard) |
+| `qualifier = "Q"` | struct | Filter: element 0 is `"Q"`; `*` is a wildcard |
 | `qualifier_from = N` | struct | Element N holds the runtime qualifier value |
+| `group = "SG…"` | struct | A segment group; the first field is its trigger |
+| `allow_unplaced` | struct (message with groups) | Skip segments that fit no field |
 | `layout = PATH` | struct | `const SegmentDefinition` that code-addressed `element` attributes resolve against |
 | `element = N` | field | Positional element index (0-based) |
 | `element = "DE"` | field | UN/EDIFACT data element identifier, resolved against `layout` at compile time |
 | `component = C` | field | Component index within the element (use with `element`) |
 | `composite` | field | Map the whole element to `EdifactCompositeDeserialize` |
-| `group` | field | Collect all matching **segments** into a `Vec<T>` |
+| `group` | field (message, group) | The field holds a segment group struct: `T`, `Option<T>` or `Vec<T>` |
 | `repeat` | field | Map the occurrences of a repeating **data element** into a `Vec<T>` |
 | `required` | field (segment struct) | Absent or empty `Option<T>` is an error |
-| `qualifier = "Q"` | field (message struct) | Filter which qualifier variant to bind to this field |
-
----
+| `qualifier = "Q"` | field (message, group) | Only segments whose element 0 is `"Q"`; checked on writing |
 
 ## Generated trait implementations
 
@@ -461,10 +524,11 @@ For a **segment struct** `#[edifact(segment = "TAG")]` the macro generates:
 | `EdifactSegmentTag` | `QUALIFIER_PATTERN` | `Some("Q")` or `None` |
 | `EdifactSegmentTag` | `matches_segment(seg)` | Checks tag and qualifier |
 
+A group struct implements `EdifactGroup` and `EdifactSerialize`; a message
+struct `EdifactDeserialize` and `EdifactSerialize`.
+
 `&[OwnedSegment]` coerces to `&[Segment<'_>]`, so one `edifact_deserialize`
 serves both parse paths.
-
----
 
 ## Limitations
 
@@ -474,8 +538,6 @@ Each is a compile error with a span:
 - **Named fields only**: no tuple or unit structs.
 - **One segment type per segment struct**; message structs compose them.
 - **`layout` must be a `const`** (`const SegmentDefinition`, `const &[ElementRef]`).
-
----
 
 ## Troubleshooting
 
@@ -504,8 +566,6 @@ derive.
 
 Non-`String` fields are read with `FromStr` and written with `Display`; the
 type needs both.
-
----
 
 ## Next steps
 

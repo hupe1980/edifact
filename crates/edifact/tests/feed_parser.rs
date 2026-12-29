@@ -174,3 +174,21 @@ fn count_limits_apply() {
         Some("E036")
     );
 }
+
+#[test]
+fn a_segment_fed_byte_by_byte_is_searched_once() {
+    // Quadratic work over 60 000 one-byte feeds takes minutes in a debug build.
+    let mut input = b"FTX+".to_vec();
+    input.resize(60_000, b'A');
+    input.extend_from_slice(b"??'BGM+1'");
+    let start = std::time::Instant::now();
+    let mut parser = edifact::FeedParser::new();
+    let mut tags = Vec::new();
+    for byte in &input {
+        for segment in parser.feed(std::slice::from_ref(byte)) {
+            tags.push(segment.expect("valid").tag);
+        }
+    }
+    assert_eq!(tags, ["FTX", "BGM"]);
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+}

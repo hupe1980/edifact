@@ -544,6 +544,7 @@ fn e014_an_invalid_code_is_12_on_the_ucd() {
     let error = EdifactError::InvalidCodeValue {
         tag: "BGM".into(),
         element_index: 0,
+        component_index: 0,
         value: "999".into(),
         code_list: "1001".into(),
         span: spanned(2),
@@ -551,7 +552,7 @@ fn e014_an_invalid_code_is_12_on_the_ucd() {
     };
     assert_eq!(
         at(&error, None),
-        (UCD, Some(0), Some(2), None, Some(2), None, "12", true)
+        (UCD, Some(0), Some(2), None, Some(2), Some(1), "12", true)
     );
 }
 

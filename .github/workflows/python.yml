@@ -5,9 +5,9 @@ name: Python
 on:
   push:
     branches: [main]
-    paths: ["README.md", "site/content/docs/python.md", "python/**", "crates/edifact/src/**", "crates/edifact/faults/**", "Cargo.toml", "Cargo.lock", "tools/python-*", ".github/workflows/python.yml"]
+    paths: ["README.md", "site/content/docs/python.md", "python/**", "crates/edifact/src/**", "crates/edifact/faults/**", "crates/edifact/Cargo.toml", "Cargo.toml", "Cargo.lock", "tools/python-*", ".github/workflows/python.yml"]
   pull_request:
-    paths: ["README.md", "site/content/docs/python.md", "python/**", "crates/edifact/src/**", "crates/edifact/faults/**", "Cargo.toml", "Cargo.lock", "tools/python-*", ".github/workflows/python.yml"]
+    paths: ["README.md", "site/content/docs/python.md", "python/**", "crates/edifact/src/**", "crates/edifact/faults/**", "crates/edifact/Cargo.toml", "Cargo.toml", "Cargo.lock", "tools/python-*", ".github/workflows/python.yml"]
   workflow_dispatch:
   workflow_call:
 

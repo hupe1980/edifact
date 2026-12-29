@@ -24,7 +24,9 @@ doctest = false
 pyo3 = { version = "0.30", features = ["abi3-py311"] }
 # Zero-copy views: the parsed segments borrow the input they are kept with.
 self_cell = "1.3"
-edifact = { path = "../crates/edifact", default-features = false, features = ["faults", "dtm"] }
+edifact = { path = "../crates/edifact", default-features = false, features = ["faults", "dtm", "serde"] }
+# The JSON form of an implementation guide.
+serde_json = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

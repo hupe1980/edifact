@@ -394,24 +394,23 @@ impl ProfileRulePack {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
+    /// ```
+    /// use edifact::ProfileRulePack;
+    ///
     /// let pack = ProfileRulePack::new("MY-PROFILE")
     ///     .require_segment("BGM", "MY-BGM-M")
     ///     .require_segment("DTM", "MY-DTM-M");
+    /// assert_eq!(pack.rule_count(), 2);
     /// ```
     pub fn require_segment(self, tag: &'static str, rule_id: impl Into<Arc<str>>) -> Self {
         let id: Arc<str> = rule_id.into();
         self.with_named_rule_fn(id.clone(), move |segments, issues| {
             if !segments.iter().any(|s| s.tag == tag) {
-                issues.push(
-                    ValidationIssue::new(
-                        ValidationSeverity::Error,
-                        format!("mandatory segment {tag} is missing"),
-                    )
-                    .with_segment(tag)
-                    .with_kind(FindingKind::Missing)
-                    .with_rule_id(id.as_ref()),
+                let issue = ValidationIssue::new(
+                    ValidationSeverity::Error,
+                    format!("mandatory segment {tag} is missing"),
                 );
+                issues.push(missing(issue, segments.first(), tag, &id));
             }
         })
     }
@@ -478,6 +477,7 @@ impl ProfileRulePack {
                             index,
                             occ,
                         )
+                        .with_span(s.span)
                         .with_segment(tag)
                         .with_element_index(usize::from(element))
                         .with_component_index(usize::from(component))
@@ -555,10 +555,12 @@ impl ProfileRulePack {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
+    /// ```
+    /// use edifact::{ProfileRulePack, ValidationIssue, ValidationSeverity};
+    ///
     /// let pack = ProfileRulePack::new("PROFILE-ORDERS")
-    ///     .with_scoped_group_rule_fn("SG5", "SG5-CAV-M", |_group, segs, _ctx, issues| {
-    ///         if !segs.iter().any(|s| s.tag == "CAV") {
+    ///     .with_scoped_group_rule_fn("SG5", "SG5-CAV-M", |_group, segments, _ctx, issues| {
+    ///         if !segments.iter().any(|s| s.tag == "CAV") {
     ///             issues.push(
     ///                 ValidationIssue::new(ValidationSeverity::Error, "CAV missing in SG5")
     ///                     .with_segment("CAV")
@@ -566,6 +568,7 @@ impl ProfileRulePack {
     ///             );
     ///         }
     ///     });
+    /// # let _ = pack;
     /// ```
     pub fn with_scoped_group_rule_fn<F>(
         mut self,
@@ -593,6 +596,9 @@ impl ProfileRulePack {
 
     /// Assert segment `tag` is present in every occurrence of group `group_scope`.
     ///
+    /// The group's own segments count and those that open a group directly under
+    /// it; what lies deeper belongs to the nested group.
+    ///
     /// For example, `require_segment_in_group("SG5", "LOC", "SG5-LOC-M")` fires
     /// once per `SG5` instance that contains no `LOC` segment.
     ///
@@ -608,22 +614,21 @@ impl ProfileRulePack {
         let scope: Arc<str> = group_scope.into();
         let id: Arc<str> = rule_id.into();
         let scope_msg = Arc::clone(&scope);
-        self.with_scoped_group_rule_fn(scope, id.clone(), move |_group, segs, _ctx, issues| {
-            if !segs.iter().any(|s| s.tag == tag) {
-                issues.push(
-                    ValidationIssue::new(
-                        ValidationSeverity::Error,
-                        format!("mandatory segment {tag} is missing from group {scope_msg}"),
-                    )
-                    .with_segment(tag)
-                    .with_kind(FindingKind::Missing)
-                    .with_rule_id(id.as_ref()),
+        self.with_scoped_group_rule_fn(scope, id.clone(), move |group, segs, _ctx, issues| {
+            if direct(group, segs, tag).next().is_none() {
+                let issue = ValidationIssue::new(
+                    ValidationSeverity::Error,
+                    format!("mandatory segment {tag} is missing from group {scope_msg}"),
                 );
+                issues.push(missing(issue, segs.first(), tag, &id));
             }
         })
     }
 
     /// Assert segment `tag` does **not** appear in any occurrence of group `group_scope`.
+    ///
+    /// The group's own segments count and those that open a group directly under
+    /// it; what lies deeper belongs to the nested group.
     ///
     /// Emits an `Error`-severity issue for each occurrence found.
     ///
@@ -637,9 +642,9 @@ impl ProfileRulePack {
         let scope: Arc<str> = group_scope.into();
         let id: Arc<str> = rule_id.into();
         let scope_msg = Arc::clone(&scope);
-        self.with_scoped_group_rule_fn(scope, id.clone(), move |_group, segs, _ctx, issues| {
+        self.with_scoped_group_rule_fn(scope, id.clone(), move |group, segs, _ctx, issues| {
             let positions = MessagePositions::new(segs);
-            for (occ, (index, s)) in tagged(segs, tag).enumerate() {
+            for (occ, (index, s)) in direct(group, segs, tag).enumerate() {
                 issues.push(
                     located(
                         ValidationIssue::new(
@@ -675,9 +680,9 @@ impl ProfileRulePack {
         let scope: Arc<str> = group_scope.into();
         let id: Arc<str> = rule_id.into();
         let scope_msg = Arc::clone(&scope);
-        self.with_scoped_group_rule_fn(scope, id.clone(), move |_group, segs, _ctx, issues| {
+        self.with_scoped_group_rule_fn(scope, id.clone(), move |group, segs, _ctx, issues| {
             let positions = MessagePositions::new(segs);
-            for (occ, (index, s)) in tagged(segs, tag).enumerate() {
+            for (occ, (index, s)) in direct(group, segs, tag).enumerate() {
                 let actual = s
                     .get_element(usize::from(element))
                     .and_then(|e| e.get_component(usize::from(component)));
@@ -696,6 +701,7 @@ impl ProfileRulePack {
                             index,
                             occ,
                         )
+                        .with_span(s.span)
                         .with_segment(tag)
                         .with_element_index(usize::from(element))
                         .with_component_index(usize::from(component))
@@ -861,28 +867,18 @@ impl ProfileRulePack {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
-    /// let base = ProfileRulePack::new("MIG-BASE")
-    ///     .with_rule_fn(/* mandatory segment rules */);
+    /// ```
+    /// use edifact::ProfileRulePack;
     ///
-    /// let profile_4711 = ProfileRulePack::new("PROFILE-4711")
+    /// let base = ProfileRulePack::new("MIG-BASE").require_segment("BGM", "BASE-BGM-M");
+    /// let profile = ProfileRulePack::new("PROFILE-4711")
     ///     .extend_from(&base)?
-    ///     .with_rule_fn(/* 4711-specific rules */);
+    ///     .require_segment("RFF", "4711-RFF-M");
+    /// assert_eq!(profile.rule_count(), 2);
+    /// # Ok::<(), edifact::EdifactError>(())
     /// ```
     ///
     /// When your base pack is wrapped in an [`Arc`] you can dereference it:
-    ///
-    /// ```rust,ignore
-    /// use std::sync::Arc;
-    ///
-    /// let base: Arc<ProfileRulePack> = Arc::new(
-    ///     ProfileRulePack::new("BASE").with_rule_fn(/* … */),
-    /// );
-    ///
-    /// let derived = ProfileRulePack::new("DERIVED")
-    ///     .extend_from(&*base)?          // deref Arc<T> to &T
-    ///     .with_rule_fn(/* … */);
-    /// ```
     pub fn extend_from(mut self, base: &ProfileRulePack) -> Result<Self, EdifactError> {
         let mut combined = base.rules.clone();
         combined.append(&mut self.rules);
@@ -917,16 +913,18 @@ impl ProfileRulePack {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
+    /// ```
+    /// use edifact::ProfileRulePack;
+    ///
     /// let base = ProfileRulePack::new("MIG-5.4")
-    ///     .with_named_rule_fn("PROFILE-4711-BGM-M", |segs, _issues| { /* old */ });
-    ///
+    ///     .with_named_rule_fn("PROFILE-4711-BGM-M", |_segments, _issues| { /* old */ });
     /// let delta = ProfileRulePack::new("MIG-5.5-delta")
-    ///     .with_named_rule_fn("PROFILE-4711-BGM-M", |segs, _issues| { /* updated */ });
+    ///     .with_named_rule_fn("PROFILE-4711-BGM-M", |_segments, _issues| { /* updated */ });
     ///
-    /// // `result` runs the updated BGM-M rule only once:
+    /// // The updated rule replaces the old one.
     /// let result = base.merge_with_override(delta)?;
     /// assert_eq!(result.rule_count(), 1);
+    /// # Ok::<(), edifact::EdifactError>(())
     /// ```
     pub fn merge_with_override(mut self, mut other: Self) -> Result<Self, EdifactError> {
         let mut id_to_index: std::collections::HashMap<Arc<str>, usize> = Default::default();
@@ -1005,6 +1003,45 @@ fn tagged<'s, 'a>(
         .filter(move |(_, s)| s.tag == tag)
 }
 
+/// The segments with `tag` at the level of `group`: its own and those that
+/// open a group directly under it, with their index in `segments`, the
+/// segments of its subtree.
+fn direct<'s, 'd>(
+    group: &'s SegmentGroupIndexed<'_>,
+    segments: &'s [Segment<'d>],
+    tag: &'static str,
+) -> impl Iterator<Item = (usize, &'s Segment<'d>)> {
+    let mut own = group.direct_segment_indices().peekable();
+    let mut children = group.children.iter().map(|c| c.total_span.start).peekable();
+    // Both are ascending; merged, the result is in message order.
+    std::iter::from_fn(move || match (own.peek(), children.peek()) {
+        (Some(a), Some(b)) if a > b => children.next(),
+        (Some(_), _) => own.next(),
+        (None, _) => children.next(),
+    })
+    .map(|index| index - group.total_span.start)
+    .filter_map(|index| Some((index, segments.get(index)?)))
+    .filter(move |(_, s)| s.tag == tag)
+}
+
+/// Complete a finding about an absent `tag`, placed at the segment that opens
+/// the message or group it is missing from.
+fn missing(
+    issue: ValidationIssue,
+    opened_by: Option<&Segment<'_>>,
+    tag: &str,
+    rule_id: &str,
+) -> ValidationIssue {
+    let issue = issue
+        .with_segment(tag)
+        .with_kind(FindingKind::Missing)
+        .with_rule_id(rule_id);
+    match opened_by {
+        Some(segment) => issue.with_span(segment.span),
+        None => issue,
+    }
+}
+
 /// Set the same-tag occurrence and — inside a message — the message position
 /// of the segment at `index` on `issue`.
 fn located(
@@ -1053,25 +1090,41 @@ impl Validator for ProfileRulePack {
         report: &mut ValidationReport,
         context: &ValidationRuleContext<'_>,
     ) {
-        if !self.scope_admits(segments, context) {
-            return;
-        }
-
         let mut rule_issues: Vec<ValidationIssue> = Vec::new();
+        let mut budget = vec![self.max_issues_per_rule.unwrap_or(usize::MAX); self.rules.len()];
 
-        for named in &self.rules {
-            let errors_before = report.errors.len();
-            named.rule.evaluate(segments, context, &mut rule_issues);
-            // Apply per-rule issue cap if configured.
-            if let Some(limit) = self.max_issues_per_rule {
-                rule_issues.truncate(limit);
+        for message in MessagePositions::new(segments).windows(segments) {
+            let unh = message.first().filter(|s| s.tag == "UNH");
+            let context = ValidationRuleContext {
+                metadata: context.metadata,
+                message_ref: context
+                    .message_ref
+                    .or_else(|| unh.and_then(|s| s.component_str(0, 0))),
+                message_type: unh
+                    .and_then(|s| s.component_str(1, 0))
+                    .or(context.message_type),
+            };
+            if !self.scope_admits(message, &context) {
+                continue;
             }
-            for mut issue in rule_issues.drain(..) {
-                self.stamp_pack(&mut issue);
-                push_issue(report, issue);
-            }
-            if self.bail_on_first_error && report.errors.len() > errors_before {
-                return;
+            for (named, budget) in self.rules.iter().zip(&mut budget) {
+                if *budget == 0 {
+                    continue;
+                }
+                let errors_before = report.errors.len();
+                named.rule.evaluate(message, &context, &mut rule_issues);
+                rule_issues.truncate(*budget);
+                *budget -= rule_issues.len();
+                for mut issue in rule_issues.drain(..) {
+                    self.stamp_pack(&mut issue);
+                    if issue.message_ref.is_none() {
+                        issue.message_ref = context.message_ref.map(str::to_owned);
+                    }
+                    push_issue(report, issue);
+                }
+                if self.bail_on_first_error && report.errors.len() > errors_before {
+                    return;
+                }
             }
         }
     }
@@ -1140,23 +1193,6 @@ impl std::fmt::Debug for ProfileRulePack {
 /// `LazyLock` or `OnceLock`.
 ///
 /// # Example
-///
-/// ```rust,ignore
-/// use std::sync::{Arc, LazyLock};
-/// use edifact::{ProfileRulePack, ValidationContext};
-///
-/// static ORDERS_PACK: LazyLock<Arc<ProfileRulePack>> = LazyLock::new(|| {
-///     Arc::new(
-///         ProfileRulePack::new("ORDERS-MIG")
-///             .for_message_type("ORDERS")
-///             .require_segment("BGM", "MIG-BGM-M"),
-///     )
-/// });
-///
-/// let ctx = ValidationContext::builder()
-///     .with_profile_pack_arc(Arc::clone(&ORDERS_PACK))
-///     .build();
-/// ```
 impl Validator for Arc<ProfileRulePack> {
     fn validate_batch(
         &self,
