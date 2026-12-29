@@ -67,6 +67,18 @@ jobs:
           done
           echo "crates=${pending# }" >> "$GITHUB_OUTPUT"
 
+      # `cargo publish` builds the same bytes again. Attested first, so that a
+      # failure here publishes nothing; check a downloaded crate with
+      # `gh attestation verify <crate file> --repo <this repository>`.
+      - name: Package the crates
+        if: steps.pending.outputs.crates != ''
+        run: cargo package -p edifact-derive -p edifact --locked --no-verify
+      - name: Attest where the crates were built
+        if: steps.pending.outputs.crates != ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: target/package/*.crate
+
       - name: Exchange GitHub identity for a crates.io token
         if: steps.pending.outputs.crates != ''
         id: auth
@@ -82,13 +94,6 @@ jobs:
           for crate in $CRATES; do
             cargo publish -p "$crate" --locked
           done
-
-      # `gh attestation verify <crate file> --repo <this repository>`.
-      - name: Attest where the crates were built
-        if: steps.pending.outputs.crates != ''
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: target/package/*.crate
 
   pypi:
     name: Publish Python package
